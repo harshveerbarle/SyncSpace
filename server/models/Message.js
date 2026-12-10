@@ -18,6 +18,7 @@ const messageSchema = new mongoose.Schema(
 );
 
 messageSchema.set('toJSON', {
+  flattenMaps: true,
   transform: (doc, ret) => {
     ret.id = ret._id.toString();
     ret.createdAt = ret.createdAt?.toISOString ? ret.createdAt.toISOString() : ret.createdAt;

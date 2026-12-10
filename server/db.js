@@ -19,6 +19,14 @@ const DB_FILE = path.join(DATA_DIR, 'syncspace.json');
 
 const MONGODB_URI = process.env.MONGODB_URI || 'mongodb://localhost:27017/syncspace';
 
+const genId = (prefix) => `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+const toPlainReactions = (reactions) => {
+  if (!reactions) return {};
+  if (reactions instanceof Map) return Object.fromEntries(reactions);
+  return reactions;
+};
+
 if (!fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 }
@@ -28,7 +36,7 @@ class DatabaseManager {
     this.isMongoConnected = false;
     this.fileData = { users: [], chats: [], messages: [], documents: [] };
     this.loadFileDb();
-    this.connectMongo();
+    this.ready = this.connectMongo();
   }
 
   loadFileDb() {
@@ -59,9 +67,12 @@ class DatabaseManager {
 
   async connectMongo() {
     try {
-      console.log(`📡 Connecting to MongoDB at: ${MONGODB_URI} ...`);
+      const maskedUri = MONGODB_URI.replace(/\/\/([^:]+):([^@]+)@/, '//***:***@');
+      const timeoutMs = process.env.MONGODB_URI ? 6000 : 1200;
+      console.log(`📡 Connecting to MongoDB at: ${maskedUri} ...`);
       await mongoose.connect(MONGODB_URI, {
-        serverSelectionTimeoutMS: 2500
+        serverSelectionTimeoutMS: timeoutMs,
+        connectTimeoutMS: timeoutMs
       });
       this.isMongoConnected = true;
       console.log('✅ MongoDB connected successfully! Operating in full MongoDB mode.');
@@ -104,15 +115,22 @@ class DatabaseManager {
       const created = await User.create(userData);
       return created.toJSON();
     }
-    this.fileData.users.push(userData);
+    const created = {
+      id: userData.id || genId('usr'),
+      ...userData
+    };
+    this.fileData.users.push(created);
     this.saveFileDb();
-    return userData;
+    return created;
   }
 
   async getAllUsers(excludeId) {
     if (this.isMongoConnected) {
-      const users = await User.find({ _id: { $ne: excludeId } }).select('-passwordHash').lean();
-      return users.map((u) => ({ ...u, id: u._id.toString() }));
+      const query = mongoose.Types.ObjectId.isValid(excludeId) ? { _id: { $ne: excludeId } } : {};
+      const users = await User.find(query).select('-passwordHash').lean();
+      return users
+        .map((u) => ({ ...u, id: u._id.toString() }))
+        .filter((u) => u.id !== excludeId);
     }
     return this.fileData.users
       .filter((u) => u.id !== excludeId)
@@ -122,10 +140,10 @@ class DatabaseManager {
   async updateUser(id, updates) {
     if (this.isMongoConnected) {
       try {
-        const u = await User.findByIdAndUpdate(id, updates, { returnDocument: 'after', new: true }).lean();
+        const u = await User.findByIdAndUpdate(id, updates, { returnDocument: 'after' }).lean();
         if (u) return { ...u, id: u._id.toString() };
       } catch {
-        const u = await User.findOneAndUpdate({ id }, updates, { returnDocument: 'after', new: true }).lean();
+        const u = await User.findOneAndUpdate({ id }, updates, { returnDocument: 'after' }).lean();
         if (u) return u;
       }
     }
@@ -148,7 +166,9 @@ class DatabaseManager {
       const chats = await Chat.find({ members: userId }).sort({ updatedAt: -1 }).lean();
       return chats.map((c) => ({ ...c, id: c._id.toString() }));
     }
-    return this.fileData.chats.filter((c) => c.members.includes(userId));
+    return this.fileData.chats
+      .filter((c) => c.members.includes(userId))
+      .sort((a, b) => new Date(b.updatedAt || b.createdAt || 0) - new Date(a.updatedAt || a.createdAt || 0));
   }
 
   async getDirectChat(userId1, userId2) {
@@ -174,9 +194,13 @@ class DatabaseManager {
       const created = await Chat.create(chatData);
       return created.toJSON();
     }
-    this.fileData.chats.push(chatData);
+    const created = {
+      id: chatData.id || genId('chat'),
+      ...chatData
+    };
+    this.fileData.chats.push(created);
     this.saveFileDb();
-    return chatData;
+    return created;
   }
 
   async getChatById(chatId) {
@@ -199,6 +223,7 @@ class DatabaseManager {
       return msgs.map((m) => ({
         ...m,
         id: m._id.toString(),
+        reactions: toPlainReactions(m.reactions),
         createdAt: m.createdAt?.toISOString ? m.createdAt.toISOString() : m.createdAt
       }));
     }
@@ -206,40 +231,53 @@ class DatabaseManager {
   }
 
   async createMessage(msgData) {
-    const fullMsg = {
-      ...msgData,
-      readBy: [msgData.senderId],
-      status: 'delivered'
-    };
+    const snippetText =
+      msgData.content || (msgData.attachment ? `📎 ${msgData.attachment.name || 'File'}` : '');
 
     if (this.isMongoConnected) {
+      const fullMsg = {
+        ...msgData,
+        readBy: msgData.readBy || [msgData.senderId],
+        status: msgData.status || 'delivered'
+      };
       const created = await Message.create(fullMsg);
+      const createdJson = created.toJSON();
+      createdJson.reactions = toPlainReactions(createdJson.reactions);
+      const lastMessageUpdate = {
+        id: createdJson.id,
+        text: snippetText,
+        senderId: msgData.senderId,
+        createdAt: new Date()
+      };
       try {
         await Chat.findByIdAndUpdate(msgData.chatId, {
-          lastMessage: {
-            text: msgData.content,
-            senderId: msgData.senderId,
-            createdAt: new Date()
-          },
+          lastMessage: lastMessageUpdate,
           updatedAt: new Date()
         });
       } catch {
-        await Chat.findOneAndUpdate({ id: msgData.chatId }, {
-          lastMessage: {
-            text: msgData.content,
-            senderId: msgData.senderId,
-            createdAt: new Date()
-          },
-          updatedAt: new Date()
-        });
+        await Chat.findOneAndUpdate(
+          { id: msgData.chatId },
+          {
+            lastMessage: lastMessageUpdate,
+            updatedAt: new Date()
+          }
+        );
       }
-      return created.toJSON();
+      return createdJson;
     }
+
+    const fullMsg = {
+      id: msgData.id || genId('msg'),
+      ...msgData,
+      readBy: msgData.readBy || [msgData.senderId],
+      status: msgData.status || 'delivered'
+    };
     this.fileData.messages.push(fullMsg);
     const chat = this.fileData.chats.find((c) => c.id === msgData.chatId);
     if (chat) {
       chat.lastMessage = {
-        text: msgData.content,
+        id: fullMsg.id,
+        text: snippetText,
         senderId: msgData.senderId,
         createdAt: msgData.createdAt
       };
@@ -363,13 +401,14 @@ class DatabaseManager {
     ).length;
   }
 
-  async updateUserProfile(userId, updates) {
-    return await this.updateUser(userId, updates);
-  }
-
   async addReaction(messageId, emoji, userId) {
     if (this.isMongoConnected) {
-      const msg = await Message.findById(messageId);
+      let msg = null;
+      try {
+        msg = await Message.findById(messageId);
+      } catch {
+        msg = await Message.findOne({ id: messageId });
+      }
       if (msg) {
         const currentReactions = msg.reactions?.get(emoji) || [];
         if (currentReactions.includes(userId)) {
@@ -381,7 +420,9 @@ class DatabaseManager {
           msg.reactions.set(emoji, [...currentReactions, userId]);
         }
         await msg.save();
-        return msg.toJSON();
+        const json = msg.toJSON();
+        json.reactions = toPlainReactions(json.reactions);
+        return json;
       }
     }
     const msg = this.fileData.messages.find((m) => m.id === messageId);
@@ -403,19 +444,21 @@ class DatabaseManager {
   // ----------------- Documents (Word, Excel, PPT) -----------------
   async getUserDocuments(userId, chatId = null) {
     if (this.isMongoConnected) {
-      const query = { members: userId };
+      const query = { $or: [{ members: userId }, { ownerId: userId }] };
       if (chatId) {
         query.chatId = chatId;
       }
       const docs = await Document.find(query).sort({ updatedAt: -1 }).lean();
       return docs.map((d) => ({ ...d, id: d._id.toString() }));
     }
-    return this.fileData.documents.filter((d) => {
-      const isMember = (d.members && d.members.includes(userId)) || d.ownerId === userId;
-      if (!isMember) return false;
-      if (chatId) return d.chatId === chatId;
-      return true;
-    });
+    return this.fileData.documents
+      .filter((d) => {
+        const isMember = (d.members && d.members.includes(userId)) || d.ownerId === userId;
+        if (!isMember) return false;
+        if (chatId) return d.chatId === chatId;
+        return true;
+      })
+      .sort((a, b) => new Date(b.updatedAt || b.createdAt || 0) - new Date(a.updatedAt || a.createdAt || 0));
   }
 
   async getDocumentById(docId) {
@@ -432,18 +475,44 @@ class DatabaseManager {
   }
 
   async createDocument(docData) {
+    if (this.isMongoConnected) {
+      const fullDoc = {
+        ...docData,
+        isPublic: false,
+        members: Array.from(new Set(docData.members || [docData.ownerId]))
+      };
+      const created = await Document.create(fullDoc);
+      return created.toJSON();
+    }
     const fullDoc = {
+      id: docData.id || genId('doc'),
       ...docData,
       isPublic: false,
       members: Array.from(new Set(docData.members || [docData.ownerId]))
     };
-    if (this.isMongoConnected) {
-      const created = await Document.create(fullDoc);
-      return created.toJSON();
-    }
     this.fileData.documents.push(fullDoc);
     this.saveFileDb();
     return fullDoc;
+  }
+
+  async deleteDocument(docId) {
+    if (this.isMongoConnected) {
+      let deleted = null;
+      try {
+        deleted = await Document.findByIdAndDelete(docId).lean();
+      } catch {
+        deleted = await Document.findOneAndDelete({ id: docId }).lean();
+      }
+      if (deleted) return { ...deleted, id: deleted._id.toString() };
+      return null;
+    }
+    const idx = this.fileData.documents.findIndex((d) => d.id === docId);
+    if (idx !== -1) {
+      const [removed] = this.fileData.documents.splice(idx, 1);
+      this.saveFileDb();
+      return removed;
+    }
+    return null;
   }
 
   async updateChatActiveMeeting(chatId, meetingData) {

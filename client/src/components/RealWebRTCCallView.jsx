@@ -11,15 +11,11 @@ import {
   Check,
   FileText,
   Volume2,
-  VolumeX,
   AlertCircle,
-  Link2,
-  Plus,
-  Clipboard
+  Link2
 } from 'lucide-react';
 import socket from '../services/socket';
-import { parseMeetingRoomId, getMeetingShareUrl } from '../utils/meetingUtils';
-import JoinMeetingModal from './JoinMeetingModal';
+import { getMeetingShareUrl } from '../utils/meetingUtils';
 
 const ICE_SERVERS = {
   iceServers: [
@@ -49,16 +45,27 @@ export default function RealWebRTCCallView({
   const [isScreenSharing, setIsScreenSharing] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
-  const [showJoinModal, setShowJoinModal] = useState(false);
-  const [inlineJoinInput, setInlineJoinInput] = useState('');
-  const [inlineJoinError, setInlineJoinError] = useState('');
   const [callDuration, setCallDuration] = useState(0);
   const [callStatusMessage, setCallStatusMessage] = useState('');
   const [needsAudioUnlock, setNeedsAudioUnlock] = useState(false);
+  const [isMobile, setIsMobile] = useState(window.innerWidth < 768);
 
   const localVideoRef = useRef(null);
   const localStreamRef = useRef(null);
   const peerConnections = useRef(new Map()); // socketId -> RTCPeerConnection
+  const onEndCallRef = useRef(onEndCall);
+  const roomIdRef = useRef(roomId);
+
+  useEffect(() => {
+    onEndCallRef.current = onEndCall;
+    roomIdRef.current = roomId;
+  }, [onEndCall, roomId]);
+
+  useEffect(() => {
+    const handleResize = () => setIsMobile(window.innerWidth < 768);
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
 
   // Call timer
   useEffect(() => {
@@ -301,7 +308,13 @@ export default function RealWebRTCCallView({
     const handlePeerEnded = () => {
       setCallStatusMessage('Call ended by partner');
       setTimeout(() => {
-        handleEndCall();
+        if (localStreamRef.current) {
+          localStreamRef.current.getTracks().forEach((t) => t.stop());
+        }
+        peerConnections.current.forEach((pc) => pc.close());
+        peerConnections.current.clear();
+        socket.emit('webrtc:leave_room', { roomId: roomIdRef.current });
+        onEndCallRef.current();
       }, 1200);
     };
 
@@ -432,25 +445,6 @@ export default function RealWebRTCCallView({
     setTimeout(() => setCopiedCode(false), 2000);
   };
 
-  const handleInlineJoinRoom = (e) => {
-    e?.preventDefault();
-    if (!inlineJoinInput.trim()) {
-      setInlineJoinError('Please enter a meeting link or code');
-      return;
-    }
-    const targetRoomId = parseMeetingRoomId(inlineJoinInput);
-    if (!targetRoomId) {
-      setInlineJoinError('Invalid meeting link or code');
-      return;
-    }
-    setInlineJoinError('');
-    if (onJoinMeeting) {
-      onJoinMeeting(targetRoomId, callType);
-    } else {
-      window.location.search = `?meet=${encodeURIComponent(targetRoomId)}`;
-    }
-  };
-
   // Browser Autoplay Policy Audio Unlock
   const handleUnlockAudio = () => {
     document.querySelectorAll('video').forEach((v) => {
@@ -463,16 +457,16 @@ export default function RealWebRTCCallView({
   const totalParticipants = 1 + remoteStreams.size;
 
   return (
-    <div className="video-meet-view">
+    <div className="video-meet-view view-slide-enter">
       {/* Top Header */}
       <div className="meet-top-bar">
         <div className="meet-top-left">
           <span className="meet-room-title">
-            {callPartner ? `Call with ${callPartner.name}` : `Meet Room: ${roomId}`}
+            {callPartner ? callPartner.name : `Room: ${roomId}`}
           </span>
           <div className="meet-participants-pill">
             <Users size={14} />
-            <span>{totalParticipants} in call</span>
+            <span>{totalParticipants}</span>
           </div>
         </div>
 
@@ -481,23 +475,12 @@ export default function RealWebRTCCallView({
           <button
             className="meet-participants-pill"
             onClick={handleCopyMeetingLink}
-            title="Copy full shareable meeting link"
+            title="Copy meeting link"
             style={{ backgroundColor: 'rgba(112, 89, 234, 0.18)', borderColor: '#7059ea', color: '#c4b5fd' }}
           >
             <Link2 size={13} color="#818cf8" />
-            <span>{copiedLink ? 'Link Copied!' : 'Copy Link'}</span>
+            <span>{copiedLink ? 'Copied!' : 'Copy Link'}</span>
             {copiedLink && <Check size={13} color="#10b981" />}
-          </button>
-
-          {/* Paste Link / Join Another Meeting */}
-          <button
-            className="meet-participants-pill"
-            onClick={() => setShowJoinModal(true)}
-            title="Paste link or code to join another meeting"
-            style={{ backgroundColor: 'rgba(16, 185, 129, 0.16)', borderColor: '#10b981', color: '#6ee7b7' }}
-          >
-            <Plus size={13} />
-            <span>Paste Link / Join</span>
           </button>
 
           {/* Autoplay Audio Unlock Banner */}
@@ -519,7 +502,7 @@ export default function RealWebRTCCallView({
               }}
             >
               <Volume2 size={14} />
-              <span>Click to Enable Sound</span>
+              <span>Enable Sound</span>
             </button>
           )}
 
@@ -527,10 +510,10 @@ export default function RealWebRTCCallView({
             className="meet-chat-toggle-btn"
             style={{ backgroundColor: '#2f2352', borderColor: '#7059ea', color: '#c4b5fd' }}
             onClick={onOpenCollabWork}
-            title="Work simultaneously on Word, Excel, or PPT"
+            title="Open Docs"
           >
             <FileText size={14} />
-            <span>Word / Excel / PPT</span>
+            <span>Docs</span>
           </button>
         </div>
       </div>
@@ -560,14 +543,14 @@ export default function RealWebRTCCallView({
         className="meet-grid-stage gallery-mode"
         style={{
           gridTemplateColumns:
-            window.innerWidth < 768
+            isMobile
               ? '1fr'
               : totalParticipants <= 1
               ? '1fr'
               : totalParticipants === 2
               ? '1fr 1fr'
               : 'repeat(3, 1fr)',
-          gridTemplateRows: window.innerWidth < 768 && totalParticipants === 2 ? '1fr 1fr' : 'auto'
+          gridTemplateRows: isMobile && totalParticipants === 2 ? '1fr 1fr' : 'auto'
         }}
       >
         {/* Local Video Tile */}
@@ -633,18 +616,14 @@ export default function RealWebRTCCallView({
               justifyContent: 'center',
               padding: '28px 20px',
               textAlign: 'center',
-              gap: '12px'
+              gap: '14px'
             }}
           >
-            <Users size={36} color="#7059ea" />
+            <Users size={34} color="#7059ea" />
             <div style={{ fontSize: '15px', fontWeight: 700, color: '#f3f4f6' }}>
-              Waiting for other participants...
+              Waiting for participants...
             </div>
-            <p style={{ fontSize: '12.5px', color: '#9ca3af', maxWidth: '320px', lineHeight: 1.5 }}>
-              Share this meeting link or room code with team members so they can join!
-            </p>
 
-            {/* Share Meeting Buttons */}
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', justifyContent: 'center' }}>
               <button
                 className="meet-code-pill"
@@ -656,75 +635,14 @@ export default function RealWebRTCCallView({
                 }}
               >
                 <Link2 size={13} />
-                <span>{copiedLink ? 'Link Copied!' : 'Copy Meeting Link'}</span>
+                <span>{copiedLink ? 'Link Copied!' : 'Copy Link'}</span>
                 {copiedLink && <Check size={13} color="#10b981" />}
               </button>
 
               <button className="meet-code-pill" onClick={handleCopyMeetingCode}>
-                <span>Code: {roomId}</span>
+                <span>{roomId}</span>
                 {copiedCode ? <Check size={13} color="#10b981" /> : <Copy size={13} />}
               </button>
-            </div>
-
-            {/* Dedicated Input Box to Paste Video Meet Link & Join Directly */}
-            <div
-              style={{
-                width: '100%',
-                maxWidth: '360px',
-                marginTop: '10px',
-                borderTop: '1px solid #28283a',
-                paddingTop: '16px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '8px'
-              }}
-            >
-              <div style={{ fontSize: '12px', fontWeight: 600, color: '#d1d5db', textAlign: 'left' }}>
-                Paste video meet link or room code to join:
-              </div>
-              <form onSubmit={handleInlineJoinRoom} style={{ display: 'flex', gap: '6px' }}>
-                <input
-                  type="text"
-                  placeholder="Paste meet link (http://localhost:5173/?meet=...)"
-                  value={inlineJoinInput}
-                  onChange={(e) => {
-                    setInlineJoinInput(e.target.value);
-                    setInlineJoinError('');
-                  }}
-                  className="modal-input"
-                  style={{
-                    flex: 1,
-                    height: '38px',
-                    fontSize: '12px',
-                    padding: '0 10px',
-                    backgroundColor: '#12121a',
-                    border: '1px solid #333348',
-                    borderRadius: '8px'
-                  }}
-                />
-                <button
-                  type="submit"
-                  style={{
-                    padding: '0 14px',
-                    height: '38px',
-                    backgroundColor: '#10b981',
-                    color: '#fff',
-                    border: 'none',
-                    borderRadius: '8px',
-                    fontSize: '12px',
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                    whiteSpace: 'nowrap'
-                  }}
-                >
-                  Join Meeting
-                </button>
-              </form>
-              {inlineJoinError && (
-                <div style={{ color: '#f87171', fontSize: '11px', textAlign: 'left' }}>
-                  {inlineJoinError}
-                </div>
-              )}
             </div>
           </div>
         )}
@@ -753,7 +671,7 @@ export default function RealWebRTCCallView({
         </div>
 
         <div className="meet-controls-center-cluster">
-          {window.innerWidth >= 768 && (
+          {!isMobile && (
             <button
               className={`meet-action-pill-btn ${isScreenSharing ? 'active-control' : ''}`}
               onClick={handleToggleScreenShare}
@@ -777,19 +695,6 @@ export default function RealWebRTCCallView({
           </button>
         </div>
       </footer>
-
-      {/* Join / Switch Meeting Modal */}
-      <JoinMeetingModal
-        isOpen={showJoinModal}
-        onClose={() => setShowJoinModal(false)}
-        onJoinMeeting={(targetRoom, targetCallType) => {
-          if (onJoinMeeting) {
-            onJoinMeeting(targetRoom, targetCallType);
-          } else {
-            window.location.search = `?meet=${encodeURIComponent(targetRoom)}`;
-          }
-        }}
-      />
     </div>
   );
 }

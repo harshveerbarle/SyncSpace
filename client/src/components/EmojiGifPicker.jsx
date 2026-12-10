@@ -134,6 +134,7 @@ export default function EmojiGifPicker({ onSelectEmoji, onSelectGif, onClose }) 
 
   return (
     <div
+      className="slide-popover"
       style={{
         position: 'absolute',
         bottom: '75px',

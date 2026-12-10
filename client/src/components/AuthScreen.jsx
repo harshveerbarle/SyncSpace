@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Sparkles, Lock, Mail, User, ArrowRight, ShieldCheck, Video, FileText, MessageSquare } from 'lucide-react';
+import { Sparkles, Lock, Mail, User, ArrowRight } from 'lucide-react';
 import { authService } from '../services/auth';
 
 export default function AuthScreen({ onAuthSuccess }) {
@@ -98,21 +98,8 @@ export default function AuthScreen({ onAuthSuccess }) {
             SyncSpace
           </h1>
           <p style={{ color: '#9ca3af', fontSize: '13.5px' }}>
-            {isSignUp ? 'Create your account to start real collaboration' : 'Sign in to your real SyncSpace account'}
+            {isSignUp ? 'Create your account' : 'Sign in to SyncSpace'}
           </p>
-        </div>
-
-        {/* Feature Pills */}
-        <div style={{ display: 'flex', justifyContent: 'center', gap: '10px' }}>
-          <span style={{ fontSize: '11px', backgroundColor: '#20202e', padding: '4px 10px', borderRadius: '999px', color: '#c4b5fd', display: 'flex', alignItems: 'center', gap: '4px' }}>
-            <MessageSquare size={12} /> Real Chat
-          </span>
-          <span style={{ fontSize: '11px', backgroundColor: '#20202e', padding: '4px 10px', borderRadius: '999px', color: '#6ee7b7', display: 'flex', alignItems: 'center', gap: '4px' }}>
-            <Video size={12} /> WebRTC Meets
-          </span>
-          <span style={{ fontSize: '11px', backgroundColor: '#20202e', padding: '4px 10px', borderRadius: '999px', color: '#fbcfe8', display: 'flex', alignItems: 'center', gap: '4px' }}>
-            <FileText size={12} /> Word · Excel · PPT
-          </span>
         </div>
 
         {/* Error Alert */}
@@ -312,11 +299,6 @@ export default function AuthScreen({ onAuthSuccess }) {
           >
             {isSignUp ? 'Sign In' : 'Sign Up'}
           </button>
-        </div>
-
-        {/* Multiplayer Testing Tip */}
-        <div style={{ backgroundColor: '#1c1c28', padding: '12px', borderRadius: '10px', fontSize: '12px', color: '#9ca3af', lineHeight: 1.5 }}>
-          💡 <strong>Multiplayer Testing Tip:</strong> Create your primary account here, then open an <strong>Incognito window</strong> or another browser to register a second account. You can then chat, video call, and edit Excel/Word/PPT simultaneously!
         </div>
       </div>
     </div>

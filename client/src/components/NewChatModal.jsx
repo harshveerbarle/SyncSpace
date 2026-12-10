@@ -123,11 +123,8 @@ export default function NewChatModal({ onClose, onChatCreated }) {
                   Loading registered users...
                 </div>
               ) : filteredUsers.length === 0 ? (
-                <div style={{ textAlign: 'center', color: '#9ca3af', padding: '20px', fontSize: '13px', lineHeight: 1.6 }}>
-                  No other registered users found yet.<br />
-                  <span style={{ color: '#c4b5fd' }}>
-                    Open an <strong>Incognito window</strong> at <span style={{ textDecoration: 'underline' }}>http://localhost:5173</span> to register a 2nd user and chat in real-time!
-                  </span>
+                <div style={{ textAlign: 'center', color: '#9ca3af', padding: '20px', fontSize: '13px' }}>
+                  No users found.
                 </div>
               ) : (
                 filteredUsers.map((u) => (

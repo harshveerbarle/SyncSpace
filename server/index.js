@@ -42,7 +42,7 @@ app.get('/api/health', (req, res) => {
   res.json({
     status: 'ok',
     appName: 'SyncSpace',
-    database: 'MongoDB Atlas',
+    database: db.isMongoConnected ? 'MongoDB' : 'Local JSON Fallback',
     isMongoConnected: db.isMongoConnected,
     timestamp: new Date().toISOString()
   });
@@ -221,28 +221,31 @@ app.post('/api/upload', authenticateToken, async (req, res) => {
   }
 });
 
-// Get User Profile by ID (for Contact Viewer)
-app.get('/api/users/:userId', authenticateToken, async (req, res) => {
-  try {
-    const user = await db.findUserById(req.params.userId);
-    if (!user) {
-      return res.status(404).json({ error: 'User not found' });
-    }
-    const { passwordHash, ...cleanUser } = user;
-    res.json(cleanUser);
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
 // Update Profile (Avatar picture, name, bio, username, email, color)
 app.put('/api/users/profile', authenticateToken, async (req, res) => {
   try {
     const { name, username, email, avatar, bio, color } = req.body;
     const updates = {};
     if (name && name.trim()) updates.name = name.trim();
-    if (username && username.trim()) updates.username = username.trim().toLowerCase();
-    if (email && email.trim()) updates.email = email.trim().toLowerCase();
+    if (username && username.trim()) {
+      const cleanUsername = username.toLowerCase().trim().replace(/[^a-z0-9_]/g, '');
+      if (cleanUsername.length < 3) {
+        return res.status(400).json({ error: 'Username must be at least 3 characters' });
+      }
+      const existingUser = await db.findUserByEmailOrUsername(cleanUsername);
+      if (existingUser && (existingUser.id || existingUser._id?.toString()) !== req.user.id) {
+        return res.status(409).json({ error: 'Username is already taken' });
+      }
+      updates.username = cleanUsername;
+    }
+    if (email && email.trim()) {
+      const cleanEmail = email.trim().toLowerCase();
+      const existingEmail = await db.findUserByEmailOrUsername(cleanEmail);
+      if (existingEmail && (existingEmail.id || existingEmail._id?.toString()) !== req.user.id) {
+        return res.status(409).json({ error: 'Email is already registered' });
+      }
+      updates.email = cleanEmail;
+    }
     if (avatar) updates.avatar = avatar;
     if (bio !== undefined) updates.bio = bio;
     if (color) updates.color = color;
@@ -253,9 +256,24 @@ app.put('/api/users/profile', authenticateToken, async (req, res) => {
     }
 
     const { passwordHash, ...cleanUser } = updatedUser;
+    const normalizedUser = { ...cleanUser, id: cleanUser.id || cleanUser._id?.toString() };
     // Broadcast profile update to all clients
-    io.emit('user:profile_updated', cleanUser);
-    res.json({ user: cleanUser });
+    io.emit('user:profile_updated', normalizedUser);
+    res.json({ user: normalizedUser });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Get User Profile by ID (for Contact Viewer)
+app.get('/api/users/:userId', authenticateToken, async (req, res) => {
+  try {
+    const user = await db.findUserById(req.params.userId);
+    if (!user) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+    const { passwordHash, ...cleanUser } = user;
+    res.json({ ...cleanUser, id: cleanUser.id || cleanUser._id?.toString() });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -337,7 +355,16 @@ app.post('/api/chats/direct', authenticateToken, async (req, res) => {
       });
     }
 
-    res.status(201).json(chat);
+    const { passwordHash: _, ...cleanPartner } = targetUser;
+    const partnerObj = { ...cleanPartner, id: cleanPartner.id || cleanPartner._id?.toString() };
+    res.status(201).json({
+      ...chat,
+      name: partnerObj.name,
+      avatar: partnerObj.avatar,
+      status: partnerObj.status,
+      partnerId: partnerObj.id,
+      partner: partnerObj
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -517,6 +544,11 @@ app.get('/api/documents/:docId', authenticateToken, async (req, res) => {
     if (!doc) {
       return res.status(404).json({ error: 'Document not found' });
     }
+    const isAuthorized =
+      doc.isPublic || doc.ownerId === req.user.id || (doc.members && doc.members.includes(req.user.id));
+    if (!isAuthorized) {
+      return res.status(403).json({ error: 'Access denied to this document' });
+    }
     res.json(doc);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -526,15 +558,49 @@ app.get('/api/documents/:docId', authenticateToken, async (req, res) => {
 app.put('/api/documents/:docId', authenticateToken, async (req, res) => {
   try {
     const { docId } = req.params;
+    const existing = await db.getDocumentById(docId);
+    if (!existing) {
+      return res.status(404).json({ error: 'Document not found' });
+    }
+    const isAuthorized =
+      existing.isPublic ||
+      existing.ownerId === req.user.id ||
+      (existing.members && existing.members.includes(req.user.id));
+    if (!isAuthorized) {
+      return res.status(403).json({ error: 'Access denied to this document' });
+    }
     const { title, data } = req.body;
     const updated = await db.updateDocument(docId, {
-      ...(title ? { title: title.trim() } : {}),
+      ...(title !== undefined && title.trim() ? { title: title.trim() } : {}),
       ...(data ? { data } : {})
     });
     if (!updated) {
       return res.status(404).json({ error: 'Document not found' });
     }
+    if (title !== undefined) {
+      io.to(`doc:${docId}`).emit('doc:meta_updated', { docId, title: updated.title });
+    }
     res.json(updated);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/documents/:docId', authenticateToken, async (req, res) => {
+  try {
+    const { docId } = req.params;
+    const existing = await db.getDocumentById(docId);
+    if (!existing) {
+      return res.status(404).json({ error: 'Document not found' });
+    }
+    const isAuthorized =
+      existing.ownerId === req.user.id || (existing.members && existing.members.includes(req.user.id));
+    if (!isAuthorized) {
+      return res.status(403).json({ error: 'Access denied to delete this document' });
+    }
+    await db.deleteDocument(docId);
+    io.to(`doc:${docId}`).emit('doc:deleted', { docId });
+    res.json({ success: true, docId });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -545,6 +611,8 @@ app.put('/api/documents/:docId', authenticateToken, async (req, res) => {
 // ---------------------------------------------------------------------------
 const onlineUsers = new Map();
 const socketToUser = new Map();
+const activeRoomChatMap = new Map(); // roomId -> { chatId, isGroup }
+const recentlyEndedRooms = new Set(); // prevent duplicate call logs when both peers emit call:end
 
 io.on('connection', (socket) => {
   console.log(`🔌 [Socket Connected] ${socket.id}`);
@@ -582,8 +650,13 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('chat:join', (chatId) => {
-    socket.join(`chat:${chatId}`);
+  socket.on('chat:join', async (chatId) => {
+    const user = socketToUser.get(socket.id);
+    if (!user || !chatId) return;
+    const chat = await db.getChatById(chatId);
+    if (chat && chat.members.includes(user.id)) {
+      socket.join(`chat:${chatId}`);
+    }
   });
 
   socket.on('chat:send_message', async (payload) => {
@@ -592,6 +665,9 @@ io.on('connection', (socket) => {
 
     const { chatId, content, attachment } = payload;
     if (!chatId || (!content && !attachment)) return;
+
+    const chat = await db.getChatById(chatId);
+    if (!chat || !chat.members.includes(sender.id)) return;
 
     const newMsg = {
       chatId,
@@ -618,12 +694,9 @@ io.on('connection', (socket) => {
     socket.to(`chat:${chatId}`).emit('chat:new_message', savedMsg);
 
     // 3. Notify chat members with updated snippet for their left sidebar
-    const chat = await db.getChatById(chatId);
-    if (chat) {
-      chat.members.forEach((memberId) => {
-        io.to(`user:${memberId}`).emit('chat:updated', { chatId, lastMessage: savedMsg });
-      });
-    }
+    chat.members.forEach((memberId) => {
+      io.to(`user:${memberId}`).emit('chat:updated', { chatId, lastMessage: savedMsg });
+    });
   });
 
   // Blue Ticks: Mark messages as read by user
@@ -715,8 +788,13 @@ io.on('connection', (socket) => {
   });
 
   // Collaborative Work Sync
-  socket.on('doc:join', (docId) => {
-    socket.join(`doc:${docId}`);
+  socket.on('doc:join', async (docId) => {
+    const user = socketToUser.get(socket.id);
+    if (!user || !docId) return;
+    const doc = await db.getDocumentById(docId);
+    if (doc && (doc.isPublic || doc.ownerId === user.id || doc.members?.includes(user.id))) {
+      socket.join(`doc:${docId}`);
+    }
   });
 
   socket.on('doc:leave', (docId) => {
@@ -759,6 +837,18 @@ io.on('connection', (socket) => {
     socket.to(`doc:${docId}`).emit('doc:ppt_slide_synced', {
       slideIndex,
       slideData,
+      senderId: socket.id
+    });
+  });
+
+  socket.on('doc:ppt_slides_update', async ({ docId, slides }) => {
+    const doc = await db.getDocumentById(docId);
+    if (doc && doc.data) {
+      doc.data.slides = slides;
+      await db.updateDocument(docId, { data: doc.data });
+    }
+    socket.to(`doc:${docId}`).emit('doc:ppt_slides_synced', {
+      slides,
       senderId: socket.id
     });
   });
@@ -816,6 +906,7 @@ io.on('connection', (socket) => {
           startedById: caller.id,
           startedAt: new Date().toISOString()
         };
+        activeRoomChatMap.set(meetRoomId, { chatId, isGroup: true });
         await db.updateChatActiveMeeting(chatId, meetingData);
 
         // Notify all group members
@@ -836,12 +927,12 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('call:accept', ({ roomId, callerId, chatId }) => {
+  socket.on('call:accept', ({ roomId, callerId, chatId, callType }) => {
     const responder = socketToUser.get(socket.id);
     const callerSockets = onlineUsers.get(callerId);
     if (callerSockets) {
       callerSockets.forEach((cSocketId) => {
-        io.to(cSocketId).emit('call:accepted', { roomId, responder, chatId });
+        io.to(cSocketId).emit('call:accepted', { roomId, responder, chatId, callType });
       });
     }
   });
@@ -878,6 +969,8 @@ io.on('connection', (socket) => {
     const user = socketToUser.get(socket.id);
     if (!user) return;
 
+    const clientsInRoom = roomId ? (io.sockets.adapter.rooms.get(`webrtc:${roomId}`) || new Set()) : new Set();
+
     if (roomId) {
       socket.to(`webrtc:${roomId}`).emit('call:peer_ended', { userId: user.id });
     }
@@ -885,38 +978,46 @@ io.on('connection', (socket) => {
     if (chatId) {
       const chat = await db.getChatById(chatId);
       if (chat && chat.type === 'group') {
-        const clientsInRoom = io.sockets.adapter.rooms.get(`webrtc:${roomId}`) || new Set();
         if (clientsInRoom.size <= 1) {
           await db.updateChatActiveMeeting(chatId, null);
+          activeRoomChatMap.delete(roomId);
           io.to(`chat:${chatId}`).emit('call:group_meeting_ended', { chatId });
         }
       }
 
-      const durationText = durationSecs > 0
-        ? `${Math.floor(durationSecs / 60)}m ${durationSecs % 60}s`
-        : 'Ended';
+      const logKey = roomId ? `${chatId}:${roomId}` : null;
+      if (!logKey || !recentlyEndedRooms.has(logKey)) {
+        if (logKey) {
+          recentlyEndedRooms.add(logKey);
+          setTimeout(() => recentlyEndedRooms.delete(logKey), 10000);
+        }
 
-      const callLogMsg = {
-        chatId,
-        senderId: user.id,
-        senderName: user.name,
-        senderAvatar: user.avatar,
-        content: `${callType === 'audio' ? '📞 Audio' : '📹 Video'} Call • ${durationText}`,
-        type: 'call',
-        callData: {
-          callType: callType || 'video',
-          status: 'completed',
-          duration: durationText,
-          durationSecs
-        },
-        reactions: {},
-        readBy: [user.id],
-        status: 'delivered',
-        createdAt: new Date().toISOString()
-      };
+        const durationText = durationSecs > 0
+          ? `${Math.floor(durationSecs / 60)}m ${durationSecs % 60}s`
+          : 'Ended';
 
-      const saved = await db.createMessage(callLogMsg);
-      io.to(`chat:${chatId}`).emit('chat:new_message', saved);
+        const callLogMsg = {
+          chatId,
+          senderId: user.id,
+          senderName: user.name,
+          senderAvatar: user.avatar,
+          content: `${callType === 'audio' ? '📞 Audio' : '📹 Video'} Call • ${durationText}`,
+          type: 'call',
+          callData: {
+            callType: callType || 'video',
+            status: 'completed',
+            duration: durationText,
+            durationSecs
+          },
+          reactions: {},
+          readBy: [user.id],
+          status: 'delivered',
+          createdAt: new Date().toISOString()
+        };
+
+        const saved = await db.createMessage(callLogMsg);
+        io.to(`chat:${chatId}`).emit('chat:new_message', saved);
+      }
     }
   });
 
@@ -950,6 +1051,24 @@ io.on('connection', (socket) => {
     socket.to(`webrtc:${roomId}`).emit('webrtc:peer_left', { socketId: socket.id });
   });
 
+  socket.on('disconnecting', async () => {
+    for (const room of socket.rooms) {
+      if (room.startsWith('webrtc:')) {
+        socket.to(room).emit('webrtc:peer_left', { socketId: socket.id });
+        const roomId = room.slice('webrtc:'.length);
+        const info = activeRoomChatMap.get(roomId);
+        if (info?.isGroup) {
+          const clientsInRoom = io.sockets.adapter.rooms.get(room) || new Set();
+          if (clientsInRoom.size <= 1) {
+            await db.updateChatActiveMeeting(info.chatId, null);
+            activeRoomChatMap.delete(roomId);
+            io.to(`chat:${info.chatId}`).emit('call:group_meeting_ended', { chatId: info.chatId });
+          }
+        }
+      }
+    }
+  });
+
   socket.on('disconnect', async () => {
     const user = socketToUser.get(socket.id);
     if (user) {
@@ -964,11 +1083,29 @@ io.on('connection', (socket) => {
         }
       }
     }
-    io.emit('webrtc:peer_left', { socketId: socket.id });
     console.log(`🔌 [Socket Disconnected] ${socket.id}`);
   });
 });
 
-server.listen(PORT, () => {
-  console.log(`🚀 SyncSpace MongoDB Production Server running on http://localhost:${PORT}`);
-});
+// Serve built frontend in production (when client/dist exists)
+const CLIENT_DIST_DIR = path.join(__dirname, '../client/dist');
+if (fs.existsSync(CLIENT_DIST_DIR)) {
+  app.use(express.static(CLIENT_DIST_DIR));
+  app.get('*', (req, res, next) => {
+    if (req.path.startsWith('/api') || req.path.startsWith('/uploads') || req.path.startsWith('/socket.io')) {
+      return next();
+    }
+    res.sendFile(path.join(CLIENT_DIST_DIR, 'index.html'));
+  });
+}
+
+const startServer = async () => {
+  if (process.env.MONGODB_URI) {
+    await db.ready;
+  }
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`🚀 SyncSpace Server running on http://localhost:${PORT}`);
+  });
+};
+
+startServer();

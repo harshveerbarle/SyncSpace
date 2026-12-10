@@ -4,8 +4,6 @@ import {
   Table,
   Presentation,
   Plus,
-  Save,
-  Share2,
   Trash2,
   Undo2,
   Redo2,
@@ -15,10 +13,9 @@ import {
   AlignLeft,
   AlignCenter,
   AlignRight,
-  Play,
-  Check,
-  Copy,
-  ChevronDown
+  ChevronDown,
+  Pin,
+  PinOff
 } from 'lucide-react';
 import { api } from '../services/api';
 import socket from '../services/socket';
@@ -36,8 +33,37 @@ export default function CollabWorkView({ currentUser, activeChat, onSwitchChat, 
   const [activeCell, setActiveCell] = useState({ row: 0, col: 0 });
   const [remoteHighlights, setRemoteHighlights] = useState({}); // peerId -> { row, col, user }
   const [currentSlideIndex, setCurrentSlideIndex] = useState(0);
-  const [copiedLink, setCopiedLink] = useState(false);
-  const [isLoadingDocs, setIsLoadingDocs] = useState(false);
+  const [confirmDeleteDoc, setConfirmDeleteDoc] = useState(false);
+
+  // Hover-slidable sidebar states
+  const [isSidebarPinned, setIsSidebarPinned] = useState(false);
+  const [isSidebarHovered, setIsSidebarHovered] = useState(false);
+  const [isSidebarFocused, setIsSidebarFocused] = useState(false);
+  const [isMobileView, setIsMobileView] = useState(window.innerWidth < 768);
+
+  useEffect(() => {
+    const handleResize = () => setIsMobileView(window.innerWidth < 768);
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  const wordEditorRef = useRef(null);
+  const saveTimerRef = useRef(null);
+
+  const debouncedSaveDocument = (docId, updates) => {
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = setTimeout(() => {
+      api.updateDocument(docId, updates)
+        .then(() => setSaveStatus('Synced'))
+        .catch(() => setSaveStatus('Sync Error'));
+    }, 450);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    };
+  }, []);
 
   // Sync selectedChat when prop changes
   useEffect(() => {
@@ -55,7 +81,6 @@ export default function CollabWorkView({ currentUser, activeChat, onSwitchChat, 
 
   // Load documents scoped to selectedChat
   useEffect(() => {
-    setIsLoadingDocs(true);
     api.getDocuments(selectedChat?.id || null)
       .then((docs) => {
         setDocuments(docs || []);
@@ -67,9 +92,20 @@ export default function CollabWorkView({ currentUser, activeChat, onSwitchChat, 
           setCurrentDoc(null);
         }
       })
-      .catch((err) => console.error('Failed to load documents:', err))
-      .finally(() => setIsLoadingDocs(false));
+      .catch((err) => console.error('Failed to load documents:', err));
   }, [selectedChat?.id]);
+
+  // Keep Word contentEditable DOM synced only when switching docs (preserves caret while typing)
+  useEffect(() => {
+    setCurrentSlideIndex(0);
+    setConfirmDeleteDoc(false);
+    if (currentDoc?.type === 'word' && wordEditorRef.current) {
+      const nextHtml = currentDoc.data?.content || '<p>Type here...</p>';
+      if (wordEditorRef.current.innerHTML !== nextHtml) {
+        wordEditorRef.current.innerHTML = nextHtml;
+      }
+    }
+  }, [currentDoc?.id]);
 
   // Join document socket room for real-time collaboration
   useEffect(() => {
@@ -78,7 +114,10 @@ export default function CollabWorkView({ currentUser, activeChat, onSwitchChat, 
     socket.emit('doc:join', currentDoc.id);
 
     // Real-Time Word Sync
-    const handleWordSynced = ({ content, senderId }) => {
+    const handleWordSynced = ({ content }) => {
+      if (wordEditorRef.current && wordEditorRef.current.innerHTML !== content) {
+        wordEditorRef.current.innerHTML = content;
+      }
       setCurrentDoc((prev) => {
         if (!prev || prev.type !== 'word') return prev;
         return { ...prev, data: { ...prev.data, content } };
@@ -87,7 +126,7 @@ export default function CollabWorkView({ currentUser, activeChat, onSwitchChat, 
     };
 
     // Real-Time Excel Cell Sync
-    const handleExcelSynced = ({ row, col, value, formula, senderId }) => {
+    const handleExcelSynced = ({ row, col, value, senderId }) => {
       setCurrentDoc((prev) => {
         if (!prev || prev.type !== 'excel') return prev;
         const sheets = [...(prev.data?.sheets || [])];
@@ -121,15 +160,42 @@ export default function CollabWorkView({ currentUser, activeChat, onSwitchChat, 
       setSaveStatus('Synced');
     };
 
+    const handlePptSlidesSynced = ({ slides }) => {
+      setCurrentDoc((prev) => {
+        if (!prev || prev.type !== 'ppt') return prev;
+        return { ...prev, data: { ...prev.data, slides } };
+      });
+      setSaveStatus('Synced');
+    };
+
+    const handleMetaUpdated = ({ docId, title }) => {
+      setDocuments((prev) => prev.map((d) => (d.id === docId ? { ...d, title } : d)));
+      setCurrentDoc((prev) => (prev && prev.id === docId ? { ...prev, title } : prev));
+    };
+
+    const handleDocDeleted = ({ docId }) => {
+      setDocuments((prev) => {
+        const remaining = prev.filter((d) => d.id !== docId);
+        setCurrentDoc((cur) => (cur && cur.id === docId ? (remaining[0] || null) : cur));
+        return remaining;
+      });
+    };
+
     socket.on('doc:word_synced', handleWordSynced);
     socket.on('doc:excel_cell_synced', handleExcelSynced);
     socket.on('doc:ppt_slide_synced', handlePptSynced);
+    socket.on('doc:ppt_slides_synced', handlePptSlidesSynced);
+    socket.on('doc:meta_updated', handleMetaUpdated);
+    socket.on('doc:deleted', handleDocDeleted);
 
     return () => {
       socket.emit('doc:leave', currentDoc.id);
       socket.off('doc:word_synced', handleWordSynced);
       socket.off('doc:excel_cell_synced', handleExcelSynced);
       socket.off('doc:ppt_slide_synced', handlePptSynced);
+      socket.off('doc:ppt_slides_synced', handlePptSlidesSynced);
+      socket.off('doc:meta_updated', handleMetaUpdated);
+      socket.off('doc:deleted', handleDocDeleted);
     };
   }, [currentDoc?.id]);
 
@@ -165,9 +231,7 @@ export default function CollabWorkView({ currentUser, activeChat, onSwitchChat, 
       docId: currentDoc.id,
       content: html
     });
-    api.updateDocument(currentDoc.id, { data: { content: html } })
-      .then(() => setSaveStatus('Synced'))
-      .catch(() => setSaveStatus('Sync Error'));
+    debouncedSaveDocument(currentDoc.id, { data: { content: html } });
   };
 
   // Excel Cell Change
@@ -198,9 +262,7 @@ export default function CollabWorkView({ currentUser, activeChat, onSwitchChat, 
       value
     });
 
-    api.updateDocument(currentDoc.id, { data: updatedDoc.data })
-      .then(() => setSaveStatus('Synced'))
-      .catch(() => setSaveStatus('Sync Error'));
+    debouncedSaveDocument(currentDoc.id, { data: updatedDoc.data });
   };
 
   // PPT Slide Change
@@ -222,17 +284,15 @@ export default function CollabWorkView({ currentUser, activeChat, onSwitchChat, 
       slideData: slides[slideIndex]
     });
 
-    api.updateDocument(currentDoc.id, { data: updatedDoc.data })
-      .then(() => setSaveStatus('Synced'))
-      .catch(() => setSaveStatus('Sync Error'));
+    debouncedSaveDocument(currentDoc.id, { data: updatedDoc.data });
   };
 
   // Add Slide to PPT
   const handleAddSlide = () => {
     const slides = [...(currentDoc.data?.slides || [])];
     const newSlide = {
-      id: `slide-${slides.length + 1}`,
-      title: 'New Slide Title',
+      id: `slide-${Date.now()}`,
+      title: `Slide ${slides.length + 1}`,
       subtitle: 'Click to edit subtitle or bullet points',
       notes: ''
     };
@@ -240,7 +300,36 @@ export default function CollabWorkView({ currentUser, activeChat, onSwitchChat, 
     const updatedDoc = { ...currentDoc, data: { ...currentDoc.data, slides } };
     setCurrentDoc(updatedDoc);
     setCurrentSlideIndex(slides.length - 1);
+    socket.emit('doc:ppt_slides_update', { docId: currentDoc.id, slides });
     api.updateDocument(currentDoc.id, { data: updatedDoc.data });
+  };
+
+  const handleDeleteSlide = (sIdx, e) => {
+    e.stopPropagation();
+    const slides = [...(currentDoc.data?.slides || [])];
+    if (slides.length <= 1) return;
+    slides.splice(sIdx, 1);
+    const updatedDoc = { ...currentDoc, data: { ...currentDoc.data, slides } };
+    setCurrentDoc(updatedDoc);
+    setCurrentSlideIndex((prev) => Math.min(prev, slides.length - 1));
+    socket.emit('doc:ppt_slides_update', { docId: currentDoc.id, slides });
+    api.updateDocument(currentDoc.id, { data: updatedDoc.data });
+  };
+
+  const handleDeleteDocument = async () => {
+    if (!currentDoc) return;
+    try {
+      const deletedId = currentDoc.id;
+      await api.deleteDocument(deletedId);
+      setDocuments((prev) => {
+        const remaining = prev.filter((d) => d.id !== deletedId);
+        setCurrentDoc(remaining[0] || null);
+        return remaining;
+      });
+      setConfirmDeleteDoc(false);
+    } catch (err) {
+      console.error('Failed to delete document:', err);
+    }
   };
 
   const filteredDocs = activeType === 'all'
@@ -250,28 +339,48 @@ export default function CollabWorkView({ currentUser, activeChat, onSwitchChat, 
   const columns = ['A', 'B', 'C', 'D', 'E', 'F', 'G'];
   const rowCount = 14;
 
+  const isSidebarOpen =
+    isMobileView || isSidebarPinned || isSidebarHovered || isSidebarFocused || documents.length === 0;
+
   return (
-    <div style={{ display: 'flex', width: '100%', height: '100%', overflow: 'hidden' }}>
-      {/* ----------------- Sub-Sidebar: Workspaces & File List ----------------- */}
-      <div className="spaces-sidebar" style={{ width: '290px' }}>
-        <div className="spaces-header">
-          <span className="spaces-header-title">Collab Work</span>
-          <button
-            className="spaces-add-btn"
-            onClick={() => setShowCreateModal(true)}
-            title="Create New File (Word, Excel, PPT)"
-          >
-            <Plus size={16} />
-          </button>
+    <div className="view-slide-enter" style={{ display: 'flex', width: '100%', height: '100%', overflow: 'hidden' }}>
+      {/* ----------------- Hover-Slidable Docs Sidebar ----------------- */}
+      <div
+        className={`spaces-sidebar ${!isSidebarOpen ? 'is-collapsed' : ''} ${!isSidebarPinned && isSidebarHovered ? 'is-hover-open' : ''}`}
+        onMouseEnter={() => setIsSidebarHovered(true)}
+        onMouseLeave={() => setIsSidebarHovered(false)}
+        onFocus={() => setIsSidebarFocused(true)}
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget)) {
+            setIsSidebarFocused(false);
+          }
+        }}
+      >
+        <div className="spaces-header" style={{ justifyContent: isSidebarOpen ? 'space-between' : 'center' }}>
+          {isSidebarOpen && <span className="spaces-header-title">Docs</span>}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            {isSidebarOpen && !isMobileView && (
+              <button
+                className="spaces-add-btn"
+                onClick={() => setIsSidebarPinned((p) => !p)}
+                title={isSidebarPinned ? 'Auto-hide on mouse leave' : 'Pin sidebar open'}
+                style={isSidebarPinned ? { color: '#c4b5fd', borderColor: '#7059ea' } : undefined}
+              >
+                {isSidebarPinned ? <PinOff size={14} /> : <Pin size={14} />}
+              </button>
+            )}
+            <button
+              className="spaces-add-btn"
+              onClick={() => setShowCreateModal(true)}
+              title="New Document"
+            >
+              <Plus size={16} />
+            </button>
+          </div>
         </div>
 
         {/* Workspace Scope Selector */}
-        <div style={{ padding: '0 12px 10px 12px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
-            <span style={{ fontSize: '10.5px', color: '#9ca3af', fontWeight: 700, letterSpacing: '0.5px' }}>
-              WORKSPACE SCOPE
-            </span>
-          </div>
+        <div className="sidebar-collapsible" style={{ padding: '0 12px 8px 12px' }}>
           <div style={{ position: 'relative' }}>
             <select
               value={selectedChat?.id || 'all'}
@@ -304,10 +413,10 @@ export default function CollabWorkView({ currentUser, activeChat, onSwitchChat, 
                 borderRadius: '8px'
               }}
             >
-              <option value="all">🌐 All My Workspaces</option>
+              <option value="all">All Workspaces</option>
               {chats.map((c) => (
                 <option key={c.id} value={c.id}>
-                  {c.type === 'direct' ? `🔒 Private: ${c.name}` : `👥 Group: ${c.name}`}
+                  {c.type === 'direct' ? `🔒 ${c.name}` : `👥 ${c.name}`}
                 </option>
               ))}
             </select>
@@ -316,36 +425,10 @@ export default function CollabWorkView({ currentUser, activeChat, onSwitchChat, 
               style={{ position: 'absolute', right: '10px', top: '10px', pointerEvents: 'none', color: '#9ca3af' }}
             />
           </div>
-
-          {/* Privacy badge info */}
-          <div
-            style={{
-              marginTop: '6px',
-              fontSize: '11px',
-              color:
-                selectedChat?.type === 'direct'
-                  ? '#c4b5fd'
-                  : selectedChat?.type === 'group'
-                  ? '#6ee7b7'
-                  : '#9ca3af',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '4px',
-              fontWeight: 500
-            }}
-          >
-            {selectedChat?.type === 'direct' ? (
-              <span>🔒 Private between you & {selectedChat.name}</span>
-            ) : selectedChat?.type === 'group' ? (
-              <span>👥 Group only ({selectedChat.members?.length || 0} members)</span>
-            ) : (
-              <span>🌐 Showing all files created by you</span>
-            )}
-          </div>
         </div>
 
         {/* File Type Filter Pills */}
-        <div style={{ display: 'flex', gap: '4px', padding: '0 12px 12px 12px' }}>
+        <div className="sidebar-collapsible" style={{ display: 'flex', gap: '4px', padding: '0 12px 10px 12px' }}>
           {[
             { id: 'all', label: 'All' },
             { id: 'word', label: 'Word' },
@@ -373,9 +456,8 @@ export default function CollabWorkView({ currentUser, activeChat, onSwitchChat, 
         {/* Files List */}
         <div className="spaces-list">
           {filteredDocs.length === 0 ? (
-            <div style={{ textAlign: 'center', padding: '30px 16px', color: '#6b7280', fontSize: '13px' }}>
-              No {activeType !== 'all' ? activeType.toUpperCase() : ''} files yet.<br />
-              Click <strong>+</strong> above to create your first collaborative file!
+            <div style={{ textAlign: 'center', padding: '28px 14px', color: '#6b7280', fontSize: '13px' }}>
+              No files yet. Click <strong>+</strong> to create one.
             </div>
           ) : (
             filteredDocs.map((doc) => {
@@ -384,7 +466,9 @@ export default function CollabWorkView({ currentUser, activeChat, onSwitchChat, 
                 <div
                   key={doc.id}
                   className={`space-row ${isSelected ? 'active' : ''}`}
+                  style={!isSidebarOpen ? { justifyContent: 'center', padding: '8px' } : undefined}
                   onClick={() => setCurrentDoc(doc)}
+                  title={!isSidebarOpen ? doc.title : undefined}
                 >
                   <div
                     className="space-icon-box"
@@ -401,10 +485,10 @@ export default function CollabWorkView({ currentUser, activeChat, onSwitchChat, 
                     {doc.type === 'ppt' && <Presentation size={18} color="#f59e0b" />}
                     {doc.type === 'word' && <FileText size={18} color="#818cf8" />}
                   </div>
-                  <div className="space-info">
+                  <div className="space-info sidebar-row-text">
                     <div className="space-name">{doc.title}</div>
                     <div className="space-snippet">
-                      {doc.type.toUpperCase()} · by {doc.ownerName || 'You'}
+                      {doc.type.toUpperCase()} · {doc.ownerName || 'You'}
                     </div>
                   </div>
                 </div>
@@ -429,8 +513,10 @@ export default function CollabWorkView({ currentUser, activeChat, onSwitchChat, 
                   value={currentDoc.title}
                   onChange={(e) => {
                     const title = e.target.value;
+                    setSaveStatus('Saving...');
                     setCurrentDoc({ ...currentDoc, title });
-                    api.updateDocument(currentDoc.id, { title });
+                    setDocuments((prev) => prev.map((d) => (d.id === currentDoc.id ? { ...d, title } : d)));
+                    debouncedSaveDocument(currentDoc.id, { title });
                   }}
                   style={{
                     fontFamily: 'var(--font-heading)',
@@ -479,7 +565,37 @@ export default function CollabWorkView({ currentUser, activeChat, onSwitchChat, 
                 </span>
               </div>
 
-              <div className="space-top-actions">
+              <div className="space-top-actions" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                {confirmDeleteDoc ? (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', backgroundColor: '#1f1f2e', padding: '4px 10px', borderRadius: '8px', border: '1px solid #ef4444' }}>
+                    <span style={{ fontSize: '12px', color: '#fca5a5' }}>Delete file?</span>
+                    <button
+                      type="button"
+                      onClick={handleDeleteDocument}
+                      style={{ backgroundColor: '#ef4444', color: '#fff', border: 'none', borderRadius: '5px', padding: '3px 8px', fontSize: '11.5px', fontWeight: 600, cursor: 'pointer' }}
+                    >
+                      Yes
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteDoc(false)}
+                      style={{ backgroundColor: '#2c2c3e', color: '#cbd5e1', border: 'none', borderRadius: '5px', padding: '3px 8px', fontSize: '11.5px', cursor: 'pointer' }}
+                    >
+                      No
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="header-action-icon-btn"
+                    onClick={() => setConfirmDeleteDoc(true)}
+                    title="Delete Document"
+                    style={{ color: '#9ca3af' }}
+                  >
+                    <Trash2 size={16} />
+                  </button>
+                )}
+
                 <button
                   className="start-meet-pill-btn"
                   onClick={onLaunchMeeting}
@@ -495,24 +611,24 @@ export default function CollabWorkView({ currentUser, activeChat, onSwitchChat, 
               <div style={{ flex: 1, display: 'flex', flexDirection: 'column', backgroundColor: '#111116', overflow: 'hidden' }}>
                 {/* Word Formatting Toolbar */}
                 <div className="doc-formatting-toolbar" style={{ margin: '12px auto' }}>
-                  <button className="toolbar-btn" onClick={() => document.execCommand('undo')}><Undo2 size={15} /></button>
-                  <button className="toolbar-btn" onClick={() => document.execCommand('redo')}><Redo2 size={15} /></button>
+                  <button className="toolbar-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => document.execCommand('undo')}><Undo2 size={15} /></button>
+                  <button className="toolbar-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => document.execCommand('redo')}><Redo2 size={15} /></button>
                   <div className="toolbar-divider" />
-                  <button className="toolbar-btn" onClick={() => document.execCommand('bold')}><Bold size={15} /></button>
-                  <button className="toolbar-btn" onClick={() => document.execCommand('italic')}><Italic size={15} /></button>
-                  <button className="toolbar-btn" onClick={() => document.execCommand('underline')}><Underline size={15} /></button>
+                  <button className="toolbar-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => document.execCommand('bold')}><Bold size={15} /></button>
+                  <button className="toolbar-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => document.execCommand('italic')}><Italic size={15} /></button>
+                  <button className="toolbar-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => document.execCommand('underline')}><Underline size={15} /></button>
                   <div className="toolbar-divider" />
-                  <button className="toolbar-btn" onClick={() => document.execCommand('justifyLeft')}><AlignLeft size={15} /></button>
-                  <button className="toolbar-btn" onClick={() => document.execCommand('justifyCenter')}><AlignCenter size={15} /></button>
-                  <button className="toolbar-btn" onClick={() => document.execCommand('justifyRight')}><AlignRight size={15} /></button>
+                  <button className="toolbar-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => document.execCommand('justifyLeft')}><AlignLeft size={15} /></button>
+                  <button className="toolbar-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => document.execCommand('justifyCenter')}><AlignCenter size={15} /></button>
+                  <button className="toolbar-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => document.execCommand('justifyRight')}><AlignRight size={15} /></button>
                 </div>
 
                 {/* Editable Content */}
                 <div className="doc-canvas-scroll">
                   <div
+                    ref={wordEditorRef}
                     contentEditable
                     suppressContentEditableWarning
-                    dangerouslySetInnerHTML={{ __html: currentDoc.data?.content || '<p>Type here...</p>' }}
                     onInput={(e) => handleWordChange(e.currentTarget.innerHTML)}
                     style={{
                       maxWidth: '820px',
@@ -583,14 +699,25 @@ export default function CollabWorkView({ currentUser, activeChat, onSwitchChat, 
                           {columns.map((col, cIdx) => {
                             const val = currentDoc.data?.sheets?.[0]?.data?.[rIdx]?.[cIdx] || '';
                             const isSelected = activeCell.row === rIdx && activeCell.col === cIdx;
+                            const isRemoteHighlighted = Object.values(remoteHighlights).some(
+                              (h) => h.row === rIdx && h.col === cIdx && Date.now() - h.timestamp < 4000
+                            );
                             return (
                               <td
                                 key={col}
                                 onClick={() => setActiveCell({ row: rIdx, col: cIdx })}
                                 style={{
-                                  border: isSelected ? '2px solid #10b981' : '1px solid #242434',
+                                  border: isSelected
+                                    ? '2px solid #10b981'
+                                    : isRemoteHighlighted
+                                    ? '2px solid #ec4899'
+                                    : '1px solid #242434',
                                   padding: 0,
-                                  backgroundColor: isSelected ? 'rgba(16, 185, 129, 0.1)' : '#15151f'
+                                  backgroundColor: isSelected
+                                    ? 'rgba(16, 185, 129, 0.1)'
+                                    : isRemoteHighlighted
+                                    ? 'rgba(236, 72, 153, 0.1)'
+                                    : '#15151f'
                                 }}
                               >
                                 <input
@@ -636,6 +763,7 @@ export default function CollabWorkView({ currentUser, activeChat, onSwitchChat, 
                     return (
                       <div
                         key={slide.id || sIdx}
+                        className="slide-thumb-card"
                         onClick={() => setCurrentSlideIndex(sIdx)}
                         style={{
                           backgroundColor: isSlideActive ? 'rgba(245, 158, 11, 0.15)' : '#1c1c28',
@@ -648,7 +776,27 @@ export default function CollabWorkView({ currentUser, activeChat, onSwitchChat, 
                           gap: '4px'
                         }}
                       >
-                        <span style={{ fontSize: '11px', color: '#9ca3af' }}>Slide {sIdx + 1}</span>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                          <span style={{ fontSize: '11px', color: '#9ca3af' }}>Slide {sIdx + 1}</span>
+                          {(currentDoc.data?.slides?.length || 0) > 1 && (
+                            <button
+                              type="button"
+                              className="slide-thumb-delete"
+                              onClick={(e) => handleDeleteSlide(sIdx, e)}
+                              title="Delete slide"
+                              style={{
+                                background: 'none',
+                                border: 'none',
+                                color: '#f87171',
+                                cursor: 'pointer',
+                                padding: 0,
+                                display: 'flex'
+                              }}
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          )}
+                        </div>
                         <span style={{ fontSize: '12px', fontWeight: 600, color: '#fff', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                           {slide.title || 'Untitled'}
                         </span>
@@ -713,8 +861,11 @@ export default function CollabWorkView({ currentUser, activeChat, onSwitchChat, 
             )}
           </>
         ) : (
-          <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#6b7280', fontSize: '14px' }}>
-            Select or create a document to begin collaborating!
+          <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '12px', color: '#6b7280', fontSize: '14px' }}>
+            <span>Select or create a document.</span>
+            <button className="doc-share-btn" onClick={() => setShowCreateModal(true)}>
+              + New File
+            </button>
           </div>
         )}
       </div>
@@ -722,66 +873,26 @@ export default function CollabWorkView({ currentUser, activeChat, onSwitchChat, 
       {/* Create File Modal */}
       {showCreateModal && (
         <div className="modal-overlay" onClick={() => setShowCreateModal(false)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '420px' }}>
             <div className="modal-header">
-              <h3 className="modal-title">Create Collaborative Document</h3>
+              <h3 className="modal-title">New Document</h3>
               <button className="composer-tool-btn" onClick={() => setShowCreateModal(false)}>✕</button>
             </div>
             <form onSubmit={handleCreateDocument} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              <div
-                style={{
-                  fontSize: '12px',
-                  backgroundColor: '#1b1b26',
-                  padding: '10px 14px',
-                  borderRadius: '8px',
-                  border: '1px solid #2d2d3e'
-                }}
-              >
-                <div style={{ color: '#9ca3af', marginBottom: '2px', fontSize: '11px', fontWeight: 600 }}>
-                  COLLABORATION DESTINATION:
-                </div>
-                <div
-                  style={{
-                    color:
-                      selectedChat?.type === 'direct'
-                        ? '#818cf8'
-                        : selectedChat?.type === 'group'
-                        ? '#10b981'
-                        : '#ffffff',
-                    fontWeight: 700,
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '6px'
-                  }}
-                >
-                  {selectedChat ? (
-                    selectedChat.type === 'direct' ? (
-                      `🔒 Private Space with ${selectedChat.name}`
-                    ) : (
-                      `👥 Group Space: ${selectedChat.name}`
-                    )
-                  ) : (
-                    '🌐 Personal Workspace'
-                  )}
-                </div>
-                <div style={{ fontSize: '11px', color: '#6b7280', marginTop: '4px' }}>
-                  {selectedChat?.type === 'direct'
-                    ? `Only you and ${selectedChat.name} can view, edit, or join calls for this file.`
-                    : selectedChat?.type === 'group'
-                    ? `Only members of ${selectedChat.name} can access this file.`
-                    : 'Visible only to you.'}
-                </div>
+              <div style={{ fontSize: '12px', color: selectedChat ? '#c4b5fd' : '#9ca3af', fontWeight: 600 }}>
+                {selectedChat
+                  ? selectedChat.type === 'direct'
+                    ? `🔒 Private with ${selectedChat.name}`
+                    : `👥 Group: ${selectedChat.name}`
+                  : '🌐 Personal Workspace'}
               </div>
 
               <div>
-                <label style={{ fontSize: '12px', color: '#cbd5e1', fontWeight: 600, display: 'block', marginBottom: '6px' }}>
-                  Document Name
-                </label>
                 <input
                   type="text"
                   className="modal-input"
                   style={{ width: '100%' }}
-                  placeholder="e.g. Q4 Financial Projections"
+                  placeholder="Document name..."
                   value={newTitle}
                   onChange={(e) => setNewTitle(e.target.value)}
                   autoFocus
@@ -789,11 +900,7 @@ export default function CollabWorkView({ currentUser, activeChat, onSwitchChat, 
                 />
               </div>
 
-              <div>
-                <label style={{ fontSize: '12px', color: '#cbd5e1', fontWeight: 600, display: 'block', marginBottom: '8px' }}>
-                  Application Type
-                </label>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '10px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '10px' }}>
                   <button
                     type="button"
                     onClick={() => setNewType('word')}
@@ -854,8 +961,6 @@ export default function CollabWorkView({ currentUser, activeChat, onSwitchChat, 
                     <span style={{ fontSize: '12px', fontWeight: 600 }}>PPT</span>
                   </button>
                 </div>
-              </div>
-
               <div className="modal-actions">
                 <button type="button" className="composer-pill-btn" onClick={() => setShowCreateModal(false)}>
                   Cancel

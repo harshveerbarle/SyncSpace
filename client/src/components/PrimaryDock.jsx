@@ -5,212 +5,212 @@ import {
   Video,
   LogOut,
   HelpCircle,
-  Camera,
+  UserCog,
   Sparkles,
   Link2
 } from 'lucide-react';
-import ProfileModal from './ProfileModal';
 
 export default function PrimaryDock({
   currentView,
   setCurrentView,
   currentUser,
-  setCurrentUser,
   onLogout,
   activeCall,
   onOpenJoinMeeting
 }) {
+  const [isDockHovered, setIsDockHovered] = useState(false);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
-  const [showEditProfileModal, setShowEditProfileModal] = useState(false);
   const [showHelpModal, setShowHelpModal] = useState(false);
+
+  const openProfileTab = () => {
+    setShowProfileMenu(false);
+    setCurrentView('profile');
+  };
 
   return (
     <>
-      <aside className="primary-dock" aria-label="Main Navigation">
+      <aside
+        className={`primary-dock ${isDockHovered ? 'is-expanded' : ''}`}
+        aria-label="Main Navigation"
+        onMouseEnter={() => setIsDockHovered(true)}
+        onMouseLeave={() => {
+          setIsDockHovered(false);
+          setShowProfileMenu(false);
+        }}
+      >
         <div className="dock-top-group">
           {/* Brand Logo */}
-          <div className="dock-brand-logo" onClick={() => setCurrentView('chat')} title="SyncSpace">
-            <Sparkles size={22} />
+          <div className="dock-brand-row" onClick={() => setCurrentView('chat')} title="SyncSpace">
+            <div className="dock-brand-logo">
+              <Sparkles size={20} />
+            </div>
+            <span className="dock-label-slide" style={{ fontSize: '15px', fontWeight: 700, color: '#fff' }}>
+              SyncSpace
+            </span>
           </div>
 
-          {/* User Profile Avatar */}
+          {/* User Profile Avatar (Click directly opens Profile Tab; hover shows quick actions) */}
           <div
-            className="dock-avatar-profile"
-            onClick={() => setShowProfileMenu(!showProfileMenu)}
-            title={`Logged in as ${currentUser.name} (@${currentUser.username})`}
+            className="dock-avatar-wrap"
+            onMouseEnter={() => setShowProfileMenu(true)}
+            onMouseLeave={() => setShowProfileMenu(false)}
           >
-            <img src={currentUser.avatar} alt={currentUser.name} className="dock-avatar-img" />
-            <span className="dock-status-dot" />
-          </div>
-
-          {/* Profile Dropdown Menu */}
-          {showProfileMenu && (
             <div
-              style={{
-                position: 'absolute',
-                top: '70px',
-                left: '75px',
-                backgroundColor: '#1c1c28',
-                border: '1px solid #333346',
-                borderRadius: '12px',
-                padding: '12px',
-                zIndex: 100,
-                width: '230px',
-                boxShadow: '0 10px 25px rgba(0,0,0,0.6)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '8px'
-              }}
+              className="dock-avatar-profile"
+              onClick={openProfileTab}
+              title={`Profile & Settings (${currentUser.name})`}
+              style={
+                currentView === 'profile'
+                  ? { backgroundColor: 'rgba(112, 89, 234, 0.16)', border: '1px solid rgba(112, 89, 234, 0.45)' }
+                  : undefined
+              }
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', borderBottom: '1px solid #28283a', paddingBottom: '8px' }}>
-                <img src={currentUser.avatar} alt={currentUser.name} style={{ width: '36px', height: '36px', borderRadius: '50%', objectFit: 'cover' }} />
-                <div>
-                  <div style={{ fontSize: '13px', fontWeight: 700, color: '#fff' }}>{currentUser.name}</div>
+              <div className="dock-avatar-box">
+                <img src={currentUser.avatar} alt={currentUser.name} className="dock-avatar-img" />
+                <span className="dock-status-dot" />
+              </div>
+              <div className="dock-label-slide" style={{ display: 'flex', flexDirection: 'column', lineHeight: 1.2 }}>
+                <span style={{ fontSize: '13px', fontWeight: 600, color: '#f3f4f6' }}>{currentUser.name}</span>
+                <span style={{ fontSize: '11px', color: '#9ca3af' }}>@{currentUser.username}</span>
+              </div>
+            </div>
+
+            {/* Hover Quick Menu (gapless bridge) */}
+            <div className={`dock-profile-popover ${showProfileMenu ? 'is-open' : ''}`}>
+              <div className="dock-profile-popover-card">
+                <div style={{ padding: '4px 8px 6px 8px', borderBottom: '1px solid #28283a', marginBottom: '2px' }}>
+                  <div style={{ fontSize: '12.5px', fontWeight: 700, color: '#fff' }}>{currentUser.name}</div>
                   <div style={{ fontSize: '11px', color: '#9ca3af' }}>@{currentUser.username}</div>
                 </div>
+
+                <button
+                  type="button"
+                  onClick={openProfileTab}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    padding: '8px 10px',
+                    borderRadius: '8px',
+                    border: 'none',
+                    backgroundColor: 'rgba(112, 89, 234, 0.16)',
+                    color: '#c4b5fd',
+                    fontSize: '12.5px',
+                    fontWeight: 600,
+                    cursor: 'pointer'
+                  }}
+                >
+                  <UserCog size={14} />
+                  <span>Edit Profile</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowProfileMenu(false);
+                    onLogout();
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    padding: '8px 10px',
+                    borderRadius: '8px',
+                    border: 'none',
+                    backgroundColor: 'rgba(239, 68, 68, 0.1)',
+                    color: '#f87171',
+                    fontSize: '12.5px',
+                    fontWeight: 600,
+                    cursor: 'pointer'
+                  }}
+                >
+                  <LogOut size={14} />
+                  <span>Sign Out</span>
+                </button>
               </div>
-
-              {/* Settings & Profile Button */}
-              <button
-                onClick={() => {
-                  setShowProfileMenu(false);
-                  setShowEditProfileModal(true);
-                }}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  padding: '9px 12px',
-                  borderRadius: '8px',
-                  border: 'none',
-                  backgroundColor: 'rgba(112, 89, 234, 0.2)',
-                  color: '#c4b5fd',
-                  fontSize: '13px',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  transition: 'background-color 0.2s'
-                }}
-              >
-                <Camera size={15} />
-                <span>Settings & Profile</span>
-              </button>
-
-              <button
-                onClick={() => {
-                  setShowProfileMenu(false);
-                  onLogout();
-                }}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  padding: '8px 10px',
-                  borderRadius: '6px',
-                  border: 'none',
-                  backgroundColor: 'rgba(239, 68, 68, 0.1)',
-                  color: '#f87171',
-                  fontSize: '12.5px',
-                  fontWeight: 600,
-                  cursor: 'pointer'
-                }}
-              >
-                <LogOut size={14} />
-                <span>Sign Out</span>
-              </button>
             </div>
-          )}
+          </div>
 
           {/* Navigation Buttons */}
           <div className="dock-nav-items">
-            {/* 1. Chats & Groups (WhatsApp style) */}
             <button
               className={`dock-btn ${currentView === 'chat' ? 'active' : ''}`}
               onClick={() => setCurrentView('chat')}
-              title="Chats & Groups"
+              title="Chats"
             >
-              <MessageSquare size={20} />
+              <MessageSquare size={19} />
+              <span className="dock-label-slide">Chats</span>
             </button>
 
-            {/* 2. Collaborative Work (Word, Excel, PPT) */}
             <button
               className={`dock-btn ${currentView === 'collab' ? 'active' : ''}`}
               onClick={() => setCurrentView('collab')}
-              title="Word, Excel & PPT Collaborative Workspaces"
+              title="Docs (Word, Excel, PPT)"
             >
-              <FileText size={20} />
+              <FileText size={19} />
+              <span className="dock-label-slide">Docs</span>
             </button>
 
-            {/* 3. Video Meets (WebRTC Calls) */}
             <button
               className={`dock-btn ${currentView === 'meet' ? 'active' : ''}`}
               onClick={() => setCurrentView('meet')}
-              title="Video Calls & Conferences"
+              title="Meet"
             >
-              <Video size={20} />
+              <Video size={19} />
+              <span className="dock-label-slide">Meet</span>
               {activeCall && <span className="dock-badge" style={{ backgroundColor: '#10b981' }} />}
             </button>
 
-            {/* 4. Join Meeting via Link or Room Code */}
             <button
               className="dock-btn"
               onClick={onOpenJoinMeeting}
-              title="Join Meeting via Link or Room Code"
+              title="Join Call"
               style={{ color: '#10b981' }}
             >
               <Link2 size={19} />
+              <span className="dock-label-slide" style={{ color: '#6ee7b7' }}>Join Call</span>
+            </button>
+
+            <button
+              className={`dock-btn ${currentView === 'profile' ? 'active' : ''}`}
+              onClick={openProfileTab}
+              title="Profile & Settings"
+            >
+              <UserCog size={19} />
+              <span className="dock-label-slide">Profile</span>
             </button>
           </div>
         </div>
 
         {/* Dock Bottom Group */}
         <div className="dock-bottom-group">
-          <button className="dock-btn" title="Help & Information" onClick={() => setShowHelpModal(true)}>
+          <button className="dock-btn" title="Help" onClick={() => setShowHelpModal(true)}>
             <HelpCircle size={19} />
+            <span className="dock-label-slide">Help</span>
           </button>
-
-          <div className="dock-brand-text">Sync</div>
         </div>
 
         {/* Help Modal */}
         {showHelpModal && (
           <div className="modal-overlay" onClick={() => setShowHelpModal(false)}>
-            <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-card" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '400px' }}>
               <div className="modal-header">
-                <h3 className="modal-title">SyncSpace Real-Time Platform</h3>
+                <h3 className="modal-title">SyncSpace Guide</h3>
                 <button className="composer-tool-btn" onClick={() => setShowHelpModal(false)}>✕</button>
               </div>
               <div style={{ color: '#d1d5db', fontSize: '13px', lineHeight: 1.7, display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                <p>
-                  <strong>SyncSpace</strong> is connected to your MongoDB Atlas cloud database:
-                </p>
-                <div>
-                  <strong>💬 Real Messaging:</strong> Direct WhatsApp-style 1-on-1 chats and group channels with live typing indicators and blue read ticks.
-                </div>
-                <div>
-                  <strong>📹 Real Video Calling:</strong> Native WebRTC peer-to-peer audio & video streaming with incoming call ringing and screen sharing.
-                </div>
-                <div>
-                  <strong>📊 Word, Excel & PPT Workspaces:</strong> Real-time multiplayer document synchronization, spreadsheet cell sync, and slide presentations.
-                </div>
+                <div><strong>Chats:</strong> 1-on-1 & group messaging with live typing, files, and read receipts.</div>
+                <div><strong>Docs:</strong> Real-time Word, Excel, and PowerPoint collaboration.</div>
+                <div><strong>Meet:</strong> WebRTC video & audio calls with screen sharing and room links.</div>
+                <div><strong>Profile:</strong> Click your avatar or Profile tab to edit your photo, bio, and account details.</div>
               </div>
               <div className="modal-actions">
-                <button className="doc-share-btn" onClick={() => setShowHelpModal(false)}>Got It!</button>
+                <button className="doc-share-btn" onClick={() => setShowHelpModal(false)}>Close</button>
               </div>
             </div>
           </div>
         )}
       </aside>
-
-      {/* Edit Profile Modal */}
-      {showEditProfileModal && (
-        <ProfileModal
-          currentUser={currentUser}
-          onClose={() => setShowEditProfileModal(false)}
-          onProfileUpdated={(updated) => {
-            if (setCurrentUser) setCurrentUser(updated);
-          }}
-        />
-      )}
     </>
   );
 }

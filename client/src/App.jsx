@@ -1,11 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { authService } from './services/auth';
+import { api } from './services/api';
 import socket from './services/socket';
 import AuthScreen from './components/AuthScreen';
 import PrimaryDock from './components/PrimaryDock';
 import RealChatView from './components/RealChatView';
 import CollabWorkView from './components/CollabWorkView';
 import RealWebRTCCallView from './components/RealWebRTCCallView';
+import ProfileView from './components/ProfileView';
 import IncomingCallModal from './components/IncomingCallModal';
 import JoinMeetingModal from './components/JoinMeetingModal';
 import { parseMeetingRoomId } from './utils/meetingUtils';
@@ -19,6 +21,7 @@ export default function App() {
   // Call States
   const [incomingCall, setIncomingCall] = useState(null);
   const [activeCall, setActiveCall] = useState(null); // { roomId, callPartner, callType }
+  const [callNotice, setCallNotice] = useState('');
 
   // Check existing session
   useEffect(() => {
@@ -32,12 +35,19 @@ export default function App() {
       .finally(() => setLoadingAuth(false));
   }, []);
 
-  // Connect user to socket when authenticated
+  // Connect user to socket when authenticated (and re-auth on reconnect)
   useEffect(() => {
     if (!currentUser) return;
 
-    const token = authService.getToken();
-    socket.emit('auth:connect', token);
+    const authenticateSocket = () => {
+      const token = authService.getToken();
+      if (token) {
+        socket.emit('auth:connect', token);
+      }
+    };
+
+    authenticateSocket();
+    socket.on('connect', authenticateSocket);
 
     // Listen for incoming call notifications
     const handleIncomingCall = (callData) => {
@@ -45,24 +55,39 @@ export default function App() {
       setIncomingCall(callData);
     };
 
-    const handleCallAccepted = ({ roomId, responder }) => {
-      setActiveCall({ roomId, callPartner: responder, callType: 'video' });
+    const handleCallAccepted = ({ roomId, responder, chatId, callType }) => {
+      setActiveCall((prev) => ({
+        roomId,
+        chatId: chatId || prev?.chatId || null,
+        callPartner: responder || prev?.callPartner || null,
+        callType: callType || prev?.callType || 'video'
+      }));
       setCurrentView('meet');
     };
 
-    const handleCallRejected = () => {
-      alert('The call was declined by user.');
+    const handleCallRejected = ({ responder }) => {
+      setCallNotice(`${responder?.name || 'User'} declined the call.`);
+      setTimeout(() => setCallNotice(''), 4000);
       setActiveCall(null);
+      setCurrentView((prevView) => (prevView === 'meet' ? 'chat' : prevView));
+    };
+
+    const handleUserOffline = () => {
+      setCallNotice('User is currently offline. Missed call logged.');
+      setTimeout(() => setCallNotice(''), 4000);
     };
 
     socket.on('call:incoming', handleIncomingCall);
     socket.on('call:accepted', handleCallAccepted);
     socket.on('call:rejected', handleCallRejected);
+    socket.on('call:user_offline', handleUserOffline);
 
     return () => {
+      socket.off('connect', authenticateSocket);
       socket.off('call:incoming', handleIncomingCall);
       socket.off('call:accepted', handleCallAccepted);
       socket.off('call:rejected', handleCallRejected);
+      socket.off('call:user_offline', handleUserOffline);
     };
   }, [currentUser]);
 
@@ -115,15 +140,34 @@ export default function App() {
   };
 
   // Start outgoing call or join active meeting
-  const handleStartCall = (chat, callType = 'video', existingRoomId = null) => {
+  const handleStartCall = async (chatOrUser, callType = 'video', existingRoomId = null) => {
+    let resolvedChat = chatOrUser;
+
+    // Support starting a call directly from a User object (e.g. ContactProfileModal)
+    if (chatOrUser && !chatOrUser.type && chatOrUser.id) {
+      try {
+        resolvedChat = await api.createDirectChat(chatOrUser.id);
+      } catch (err) {
+        console.error('Failed to resolve direct chat for call:', err);
+        resolvedChat = {
+          id: null,
+          type: 'direct',
+          partnerId: chatOrUser.id,
+          partner: chatOrUser,
+          name: chatOrUser.name,
+          avatar: chatOrUser.avatar
+        };
+      }
+    }
+
     const roomId =
       existingRoomId ||
-      (chat?.activeMeeting ? chat.activeMeeting.roomId : `room_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`);
-    const targetUserId = chat?.type === 'direct' ? chat.partnerId : null;
+      (resolvedChat?.activeMeeting ? resolvedChat.activeMeeting.roomId : `room_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`);
+    const targetUserId = resolvedChat?.type === 'direct' ? resolvedChat.partnerId : null;
 
-    if (!existingRoomId && !chat?.activeMeeting && chat?.id) {
+    if (!existingRoomId && !resolvedChat?.activeMeeting && (resolvedChat?.id || targetUserId)) {
       socket.emit('call:initiate', {
-        chatId: chat.id,
+        chatId: resolvedChat?.id || null,
         targetUserId,
         callType,
         roomId
@@ -132,11 +176,11 @@ export default function App() {
 
     setActiveCall({
       roomId,
-      chatId: chat?.id || null,
+      chatId: resolvedChat?.id || null,
       callPartner:
-        chat?.type === 'direct'
-          ? (chat.partner || { name: chat.name, avatar: chat.avatar })
-          : { name: chat?.name || 'Meeting', icon: chat?.icon || '📹' },
+        resolvedChat?.type === 'direct'
+          ? (resolvedChat.partner || { name: resolvedChat.name, avatar: resolvedChat.avatar })
+          : { name: resolvedChat?.name || 'Meeting', icon: resolvedChat?.icon || '📹' },
       callType
     });
     setCurrentView('meet');
@@ -148,7 +192,8 @@ export default function App() {
     socket.emit('call:accept', {
       roomId: incomingCall.roomId,
       callerId: incomingCall.caller.id,
-      chatId: incomingCall.chatId
+      chatId: incomingCall.chatId,
+      callType: incomingCall.callType
     });
     setActiveCall({
       roomId: incomingCall.roomId,
@@ -212,8 +257,6 @@ export default function App() {
             setSelectedCollabChat(chat);
             setCurrentView('collab');
           }}
-          onProfileUpdated={(updated) => setCurrentUser(updated)}
-          onJoinMeeting={handleJoinMeeting}
         />
       )}
 
@@ -243,7 +286,15 @@ export default function App() {
           chatId={activeCall?.chatId}
           onEndCall={handleEndCall}
           onOpenCollabWork={() => setCurrentView('collab')}
-          onJoinMeeting={handleJoinMeeting}
+        />
+      )}
+
+      {currentView === 'profile' && (
+        <ProfileView
+          currentUser={currentUser}
+          onProfileUpdated={(updated) => setCurrentUser(updated)}
+          onLogout={handleLogout}
+          onBack={() => setCurrentView('chat')}
         />
       )}
 
@@ -262,6 +313,28 @@ export default function App() {
         onClose={() => setShowGlobalJoinModal(false)}
         onJoinMeeting={handleJoinMeeting}
       />
+
+      {/* Call Status Toast */}
+      {callNotice && (
+        <div
+          style={{
+            position: 'fixed',
+            bottom: '24px',
+            right: '24px',
+            backgroundColor: '#1f1f2e',
+            border: '1px solid #ef4444',
+            color: '#fca5a5',
+            padding: '10px 16px',
+            borderRadius: '10px',
+            fontSize: '13px',
+            fontWeight: 600,
+            boxShadow: '0 10px 25px rgba(0,0,0,0.6)',
+            zIndex: 1200
+          }}
+        >
+          {callNotice}
+        </div>
+      )}
     </div>
   );
 }

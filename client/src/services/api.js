@@ -129,5 +129,14 @@ export const api = {
     });
     if (!res.ok) throw new Error('Failed to update document');
     return res.json();
+  },
+
+  async deleteDocument(docId) {
+    const res = await fetch(`/api/documents/${docId}`, {
+      method: 'DELETE',
+      headers: authService.getAuthHeaders()
+    });
+    if (!res.ok) throw new Error('Failed to delete document');
+    return res.json();
   }
 };

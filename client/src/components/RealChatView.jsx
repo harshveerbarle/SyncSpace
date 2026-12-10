@@ -5,58 +5,53 @@ import {
   Video,
   Phone,
   Send,
-  AtSign,
   Paperclip,
   Smile,
   FileText,
-  Users,
   Check,
   CheckCheck,
   ArrowLeft,
   ArrowRight,
   Download,
-  Image as ImageIcon,
   X,
-  Settings,
   Info,
   Trash2,
-  Link2,
-  Sparkles
+  Pin,
+  PinOff
 } from 'lucide-react';
 import { api } from '../services/api';
 import socket from '../services/socket';
 import NewChatModal from './NewChatModal';
 import EmojiGifPicker from './EmojiGifPicker';
 import ContactProfileModal from './ContactProfileModal';
-import ProfileModal from './ProfileModal';
-import JoinMeetingModal from './JoinMeetingModal';
 import { parseMeetingRoomId } from '../utils/meetingUtils';
 
 export default function RealChatView({
   currentUser,
   onStartCall,
-  onOpenCollabWork,
-  onProfileUpdated,
-  onJoinMeeting
+  onOpenCollabWork
 }) {
   const [chats, setChats] = useState([]);
   const [activeChatId, setActiveChatId] = useState(null);
   const [messages, setMessages] = useState([]);
   const [inputValue, setInputValue] = useState('');
   const [showNewChatModal, setShowNewChatModal] = useState(false);
-  const [showJoinMeetingModal, setShowJoinMeetingModal] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [typingPartner, setTypingPartner] = useState(null);
   const [isMobileView, setIsMobileView] = useState(window.innerWidth < 768);
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
   const [deletingMessageId, setDeletingMessageId] = useState(null);
 
-  // New Features States
+  // Slidable Hover Sidebar States
+  const [isSidebarPinned, setIsSidebarPinned] = useState(false);
+  const [isSidebarHovered, setIsSidebarHovered] = useState(false);
+  const [isSidebarFocused, setIsSidebarFocused] = useState(false);
+
+  // Features States
   const [pendingAttachment, setPendingAttachment] = useState(null);
   const [isUploading, setIsUploading] = useState(false);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [viewingProfileUser, setViewingProfileUser] = useState(null);
-  const [showSettingsModal, setShowSettingsModal] = useState(false);
 
   const messagesEndRef = useRef(null);
   const typingTimeoutRef = useRef(null);
@@ -295,6 +290,64 @@ export default function RealChatView({
       );
     };
 
+    const handlePresenceUpdate = ({ userId, status }) => {
+      setChats((prev) =>
+        prev.map((c) => {
+          const updatedMembers = c.members?.map((m) =>
+            m.id === userId ? { ...m, status } : m
+          );
+          if (c.type === 'direct' && c.partnerId === userId) {
+            return {
+              ...c,
+              status,
+              partner: c.partner ? { ...c.partner, status } : c.partner,
+              members: updatedMembers
+            };
+          }
+          return updatedMembers ? { ...c, members: updatedMembers } : c;
+        })
+      );
+    };
+
+    const handleProfileUpdated = (updatedUser) => {
+      const uId = updatedUser?.id || updatedUser?._id;
+      if (!uId) return;
+      setChats((prev) =>
+        prev.map((c) => {
+          const updatedMembers = c.members?.map((m) =>
+            m.id === uId ? { ...m, ...updatedUser } : m
+          );
+          if (c.type === 'direct' && c.partnerId === uId) {
+            return {
+              ...c,
+              name: updatedUser.name || c.name,
+              avatar: updatedUser.avatar || c.avatar,
+              status: updatedUser.status || c.status,
+              partner: c.partner ? { ...c.partner, ...updatedUser } : updatedUser,
+              members: updatedMembers
+            };
+          }
+          return updatedMembers ? { ...c, members: updatedMembers } : c;
+        })
+      );
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.senderId === uId
+            ? {
+                ...m,
+                senderName: updatedUser.name || m.senderName,
+                senderAvatar: updatedUser.avatar || m.senderAvatar
+              }
+            : m
+        )
+      );
+    };
+
+    const handleReconnect = () => {
+      socket.emit('chat:join', activeChatId);
+    };
+
+    socket.on('connect', handleReconnect);
     socket.on('chat:new_message', handleNewMessage);
     socket.on('chat:message_sent', handleMessageSent);
     socket.on('chat:updated', handleChatUpdated);
@@ -303,10 +356,13 @@ export default function RealChatView({
     socket.on('chat:user_typing', handleUserTyping);
     socket.on('chat:reaction_updated', handleReactionUpdated);
     socket.on('chat:message_deleted', handleMessageDeleted);
+    socket.on('presence:update', handlePresenceUpdate);
+    socket.on('user:profile_updated', handleProfileUpdated);
     socket.on('call:group_meeting_started', handleGroupMeetingStarted);
     socket.on('call:group_meeting_ended', handleGroupMeetingEnded);
 
     return () => {
+      socket.off('connect', handleReconnect);
       socket.off('chat:new_message', handleNewMessage);
       socket.off('chat:message_sent', handleMessageSent);
       socket.off('chat:updated', handleChatUpdated);
@@ -315,6 +371,8 @@ export default function RealChatView({
       socket.off('chat:user_typing', handleUserTyping);
       socket.off('chat:reaction_updated', handleReactionUpdated);
       socket.off('chat:message_deleted', handleMessageDeleted);
+      socket.off('presence:update', handlePresenceUpdate);
+      socket.off('user:profile_updated', handleProfileUpdated);
       socket.off('call:group_meeting_started', handleGroupMeetingStarted);
       socket.off('call:group_meeting_ended', handleGroupMeetingEnded);
     };
@@ -550,61 +608,45 @@ export default function RealChatView({
     (c.name || '').toLowerCase().includes(searchQuery.toLowerCase())
   );
 
+  const isSidebarOpen =
+    isMobileView || isSidebarPinned || isSidebarHovered || isSidebarFocused || Boolean(searchQuery) || chats.length === 0;
+
   return (
-    <div style={{ display: 'flex', width: '100%', height: '100%', overflow: 'hidden' }}>
-      {/* ----------------- Chats List Sidebar ----------------- */}
+    <div className="view-slide-enter" style={{ display: 'flex', width: '100%', height: '100%', overflow: 'hidden' }}>
+      {/* ----------------- Hover-Slidable Chats Sidebar ----------------- */}
       {(!isMobileView || !activeChatId) && (
         <div
-          className="spaces-sidebar"
-          style={{
-            width: isMobileView ? '100%' : '300px',
-            borderRight: '1px solid #232332'
+          className={`spaces-sidebar ${!isSidebarOpen ? 'is-collapsed' : ''} ${!isSidebarPinned && isSidebarHovered ? 'is-hover-open' : ''}`}
+          style={isMobileView ? { width: '100%' } : undefined}
+          onMouseEnter={() => setIsSidebarHovered(true)}
+          onMouseLeave={() => setIsSidebarHovered(false)}
+          onFocus={() => setIsSidebarFocused(true)}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget)) {
+              setIsSidebarFocused(false);
+            }
           }}
         >
-          {/* Header with User Profile / Settings Quick Click */}
-          <div className="spaces-header" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <div
-              style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}
-              onClick={() => setShowSettingsModal(true)}
-              title="Click to view & edit your profile, picture & bio"
-            >
-              <img
-                src={currentUser.avatar}
-                alt={currentUser.name}
-                style={{
-                  width: '30px',
-                  height: '30px',
-                  borderRadius: '50%',
-                  objectFit: 'cover',
-                  border: '2px solid #7059ea'
-                }}
-              />
-              <span className="spaces-header-title">Chats & Groups</span>
-            </div>
+          {/* Compact Header */}
+          <div className="spaces-header" style={{ justifyContent: isSidebarOpen ? 'space-between' : 'center' }}>
+            {isSidebarOpen && <span className="spaces-header-title">Chats</span>}
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-              <button
-                className="spaces-add-btn"
-                onClick={() => setShowSettingsModal(true)}
-                title="Profile & Settings"
-                style={{ marginRight: '2px' }}
-              >
-                <Settings size={15} />
-              </button>
-
-              <button
-                className="spaces-add-btn"
-                onClick={() => setShowJoinMeetingModal(true)}
-                title="Paste Meeting Link to Join Call"
-                style={{ color: '#10b981', marginRight: '2px' }}
-              >
-                <Link2 size={15} />
-              </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              {isSidebarOpen && !isMobileView && (
+                <button
+                  className="spaces-add-btn"
+                  onClick={() => setIsSidebarPinned((p) => !p)}
+                  title={isSidebarPinned ? 'Auto-hide on mouse leave' : 'Pin sidebar open'}
+                  style={isSidebarPinned ? { color: '#c4b5fd', borderColor: '#7059ea' } : undefined}
+                >
+                  {isSidebarPinned ? <PinOff size={14} /> : <Pin size={14} />}
+                </button>
+              )}
 
               <button
                 className="spaces-add-btn"
                 onClick={() => setShowNewChatModal(true)}
-                title="Start New Chat or Create Group"
+                title="New Chat or Group"
               >
                 <Plus size={16} />
               </button>
@@ -612,12 +654,12 @@ export default function RealChatView({
           </div>
 
           {/* Search */}
-          <div style={{ padding: '0 12px 6px 12px' }}>
+          <div className="sidebar-collapsible" style={{ padding: '0 12px 10px 12px' }}>
             <div style={{ position: 'relative' }}>
               <Search size={14} color="#6b7280" style={{ position: 'absolute', left: '10px', top: '9px' }} />
               <input
                 type="text"
-                placeholder="Search chats or messages..."
+                placeholder="Search chats..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 className="modal-input"
@@ -626,38 +668,11 @@ export default function RealChatView({
             </div>
           </div>
 
-          {/* Quick Join Meeting with Link Action Bar */}
-          <div style={{ padding: '0 12px 10px 12px' }}>
-            <button
-              onClick={() => setShowJoinMeetingModal(true)}
-              style={{
-                width: '100%',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '8px',
-                padding: '7px 12px',
-                backgroundColor: 'rgba(16, 185, 129, 0.12)',
-                border: '1px dashed rgba(16, 185, 129, 0.4)',
-                borderRadius: '8px',
-                color: '#6ee7b7',
-                fontSize: '12px',
-                fontWeight: 600,
-                cursor: 'pointer',
-                transition: 'all 0.2s'
-              }}
-            >
-              <Video size={14} color="#10b981" />
-              <span>Join Meeting with Link</span>
-            </button>
-          </div>
-
           {/* Chats List */}
           <div className="spaces-list">
             {filteredChats.length === 0 ? (
-              <div style={{ textAlign: 'center', padding: '36px 16px', color: '#6b7280', fontSize: '13px', lineHeight: 1.6 }}>
-                No chats yet.<br />
-                Click <strong>+</strong> above to start messaging someone!
+              <div style={{ textAlign: 'center', padding: '32px 14px', color: '#6b7280', fontSize: '13px', lineHeight: 1.6 }}>
+                No chats yet. Click <strong>+</strong> to start.
               </div>
             ) : (
               filteredChats.map((chat) => {
@@ -666,21 +681,53 @@ export default function RealChatView({
                   <div
                     key={chat.id}
                     className={`space-row ${isSelected ? 'active' : ''}`}
+                    style={!isSidebarOpen ? { justifyContent: 'center', padding: '8px' } : undefined}
                     onClick={() => {
                       setActiveChatId(chat.id);
                       setChats((prev) =>
                         prev.map((c) => (c.id === chat.id ? { ...c, unreadCount: 0 } : c))
                       );
                     }}
+                    title={!isSidebarOpen ? chat.name : undefined}
                   >
-                    <div className="space-icon-box">
-                      {chat.type === 'direct' && chat.avatar ? (
-                        <img src={chat.avatar} alt={chat.name} />
-                      ) : (
-                        <span style={{ fontSize: '18px' }}>{chat.icon || '👥'}</span>
+                    <div className="space-icon-box" style={{ position: 'relative', overflow: 'visible' }}>
+                      <div style={{ width: '100%', height: '100%', borderRadius: '50%', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                        {chat.type === 'direct' && chat.avatar ? (
+                          <img src={chat.avatar} alt={chat.name} />
+                        ) : (
+                          <span style={{ fontSize: '18px' }}>{chat.icon || '👥'}</span>
+                        )}
+                      </div>
+                      {chat.type === 'direct' && chat.status === 'online' && (
+                        <span
+                          style={{
+                            position: 'absolute',
+                            bottom: 0,
+                            right: 0,
+                            width: '9px',
+                            height: '9px',
+                            borderRadius: '50%',
+                            backgroundColor: '#10b981',
+                            border: '2px solid #181820'
+                          }}
+                        />
+                      )}
+                      {!isSidebarOpen && chat.unreadCount > 0 && (
+                        <span
+                          style={{
+                            position: 'absolute',
+                            top: -2,
+                            right: -2,
+                            width: '10px',
+                            height: '10px',
+                            borderRadius: '50%',
+                            backgroundColor: '#10b981',
+                            border: '2px solid #181820'
+                          }}
+                        />
                       )}
                     </div>
-                    <div className="space-info">
+                    <div className="space-info sidebar-row-text">
                       <div className="space-title-line">
                         <span className="space-name" style={{ fontWeight: chat.unreadCount > 0 ? 700 : 600 }}>
                           {chat.name}
@@ -870,7 +917,7 @@ export default function RealChatView({
                   <button
                     className="header-action-icon-btn"
                     onClick={() => onStartCall(activeChat, 'video')}
-                    title="Start Real Video Call"
+                    title="Video Call"
                     style={{ color: '#10b981' }}
                   >
                     <Video size={18} />
@@ -879,29 +926,20 @@ export default function RealChatView({
                   <button
                     className="header-action-icon-btn"
                     onClick={() => onStartCall(activeChat, 'audio')}
-                    title="Start Real Audio Call"
+                    title="Audio Call"
                     style={{ color: '#06b6d4' }}
                   >
                     <Phone size={17} />
-                  </button>
-
-                  <button
-                    className="header-action-icon-btn"
-                    onClick={() => setShowJoinMeetingModal(true)}
-                    title="Paste Meeting Link to Join"
-                    style={{ color: '#a78bfa' }}
-                  >
-                    <Link2 size={17} />
                   </button>
 
                   {!isMobileView && (
                     <button
                       className="start-meet-pill-btn"
                       onClick={() => onOpenCollabWork(activeChat)}
-                      title="Open Collaborative Word, Excel, or PPT"
+                      title="Open Docs (Word, Excel, PPT)"
                     >
                       <FileText size={14} />
-                      <span>Word / Excel / PPT</span>
+                      <span>Docs</span>
                     </button>
                   )}
                 </div>
@@ -992,11 +1030,12 @@ export default function RealChatView({
                     return (
                       <div
                         key={msg.id}
+                        className="chat-msg-item"
                         style={{
                           display: 'flex',
                           flexDirection: 'column',
                           alignItems: isMine ? 'flex-end' : 'flex-start',
-                          marginBottom: '8px'
+                          marginBottom: '6px'
                         }}
                       >
                         <div
@@ -1288,39 +1327,47 @@ export default function RealChatView({
                           )}
                         </div>
 
-                        {/* Message Actions Toolbar (Reactions & Delete Message) */}
+                        {/* Reactions badges (always visible if reacted) */}
+                        {msg.reactions && Object.keys(msg.reactions).length > 0 && (
+                          <div
+                            style={{
+                              display: 'flex',
+                              gap: '4px',
+                              marginTop: '4px',
+                              marginLeft: isMine ? '0' : '40px',
+                              marginRight: isMine ? '4px' : '0'
+                            }}
+                          >
+                            {Object.entries(msg.reactions).map(([emoji, userIds]) => (
+                              <span
+                                key={emoji}
+                                onClick={() => handleToggleReaction(msg.id, emoji)}
+                                style={{
+                                  fontSize: '11px',
+                                  backgroundColor: '#212130',
+                                  border: '1px solid #333346',
+                                  borderRadius: '12px',
+                                  padding: '1px 6px',
+                                  cursor: 'pointer'
+                                }}
+                              >
+                                {emoji} {userIds.length}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* Hover-to-Open Message Actions Toolbar (Reactions & Delete Message) */}
                         <div
+                          className={`msg-action-bar ${confirmDeleteId === msg.id ? 'is-visible' : ''}`}
                           style={{
                             display: 'flex',
                             alignItems: 'center',
                             gap: '4px',
-                            marginTop: '3px',
                             marginLeft: isMine ? '0' : '40px',
                             marginRight: isMine ? '4px' : '0'
                           }}
                         >
-                          {/* Reactions badges display */}
-                          {msg.reactions && Object.keys(msg.reactions).length > 0 && (
-                            <div style={{ display: 'flex', gap: '4px' }}>
-                              {Object.entries(msg.reactions).map(([emoji, userIds]) => (
-                                <span
-                                  key={emoji}
-                                  onClick={() => handleToggleReaction(msg.id, emoji)}
-                                  style={{
-                                    fontSize: '11px',
-                                    backgroundColor: '#212130',
-                                    border: '1px solid #333346',
-                                    borderRadius: '12px',
-                                    padding: '1px 6px',
-                                    cursor: 'pointer'
-                                  }}
-                                >
-                                  {emoji} {userIds.length}
-                                </span>
-                              ))}
-                            </div>
-                          )}
-
                           {/* Quick Message Actions (React & Delete) */}
                           <div
                             style={{
@@ -1575,8 +1622,11 @@ export default function RealChatView({
               </div>
             </>
           ) : (
-            <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#6b7280', fontSize: '14px' }}>
-              Select a chat from the sidebar or click + to start messaging.
+            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '12px', color: '#6b7280', fontSize: '14px' }}>
+              <span>Select a chat or start a conversation.</span>
+              <button className="doc-share-btn" onClick={() => setShowNewChatModal(true)}>
+                + New Chat
+              </button>
             </div>
           )}
         </div>
@@ -1593,7 +1643,7 @@ export default function RealChatView({
         />
       )}
 
-      {/* Contact Profile Viewer Modal (Shows username, profile pic & bio) */}
+      {/* Contact Profile Viewer Modal */}
       {viewingProfileUser && (
         <ContactProfileModal
           user={viewingProfileUser}
@@ -1602,32 +1652,6 @@ export default function RealChatView({
           onStartCall={onStartCall}
         />
       )}
-
-      {/* User Profile & Settings Modal */}
-      {showSettingsModal && (
-        <ProfileModal
-          currentUser={currentUser}
-          onClose={() => setShowSettingsModal(false)}
-          onProfileUpdated={(updated) => {
-            if (onProfileUpdated) onProfileUpdated(updated);
-          }}
-        />
-      )}
-
-      {/* Join Meeting via Link Modal */}
-      <JoinMeetingModal
-        isOpen={showJoinMeetingModal}
-        onClose={() => setShowJoinMeetingModal(false)}
-        onJoinMeeting={(roomId, callType) => {
-          if (onJoinMeeting) {
-            onJoinMeeting(roomId, callType);
-          } else if (activeChat) {
-            onStartCall(activeChat, callType, roomId);
-          } else {
-            onStartCall({ id: null, name: 'Meeting', type: 'meeting' }, callType, roomId);
-          }
-        }}
-      />
     </div>
   );
 }
