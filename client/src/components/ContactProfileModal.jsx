@@ -1,10 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { X, Video, Phone, MessageSquare, Mail, AtSign, Info, ShieldCheck, Sparkles } from 'lucide-react';
+import { X, Video, Phone, Mail, Info, ShieldCheck } from 'lucide-react';
 import { api } from '../services/api';
 
 export default function ContactProfileModal({ user, userId, onClose, onStartCall }) {
   const [profile, setProfile] = useState(user || null);
-  const [loading, setLoading] = useState(!user);
 
   useEffect(() => {
     const targetId = userId || user?.id || user?._id;
@@ -12,11 +11,9 @@ export default function ContactProfileModal({ user, userId, onClose, onStartCall
       api.getUserProfile(targetId)
         .then((data) => {
           setProfile(data);
-          setLoading(false);
         })
         .catch((err) => {
           console.error('Failed to load profile:', err);
-          setLoading(false);
         });
     }
   }, [userId, user]);

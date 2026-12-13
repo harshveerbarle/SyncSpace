@@ -14,10 +14,6 @@ dotenv.config();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const UPLOADS_DIR = path.join(__dirname, 'uploads');
-if (!fs.existsSync(UPLOADS_DIR)) {
-  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
-}
 
 const JWT_SECRET = process.env.JWT_SECRET || 'syncspace-super-secret-key-2026';
 const PORT = process.env.PORT || 3001;
@@ -35,14 +31,13 @@ const io = new Server(server, {
 app.use(cors());
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
-app.use('/uploads', express.static(UPLOADS_DIR));
 
 // Health Check
 app.get('/api/health', (req, res) => {
   res.json({
-    status: 'ok',
+    status: db.isMongoConnected ? 'ok' : 'degraded',
     appName: 'SyncSpace',
-    database: db.isMongoConnected ? 'MongoDB' : 'Local JSON Fallback',
+    database: 'MongoDB Atlas',
     isMongoConnected: db.isMongoConnected,
     timestamp: new Date().toISOString()
   });
@@ -147,7 +142,7 @@ app.post('/api/auth/login', async (req, res) => {
     }
 
     const user = await db.findUserByEmailOrUsername(identifier);
-    if (!user) {
+    if (!user || !user.passwordHash) {
       return res.status(401).json({ error: 'Invalid username/email or password' });
     }
 
@@ -185,7 +180,7 @@ app.get('/api/users', authenticateToken, async (req, res) => {
   }
 });
 
-// File Upload API (Images, Documents, PDFs)
+// File Upload API (Stored in MongoDB Atlas)
 app.post('/api/upload', authenticateToken, async (req, res) => {
   try {
     const { name, type, data } = req.body;
@@ -201,23 +196,44 @@ app.post('/api/upload', authenticateToken, async (req, res) => {
       buffer = Buffer.from(data, 'base64');
     }
 
-    const safeName = (name || 'file')
-      .replace(/[^a-zA-Z0-9.-]/g, '_')
-      .slice(0, 80);
-    const fileName = `${Date.now()}_${Math.random().toString(36).substr(2, 6)}_${safeName}`;
-    const filePath = path.join(UPLOADS_DIR, fileName);
+    if (buffer.length > 12 * 1024 * 1024) {
+      return res.status(413).json({ error: 'File exceeds 12MB MongoDB upload limit' });
+    }
 
-    await fs.promises.writeFile(filePath, buffer);
+    const safeName = (name || 'file').slice(0, 120);
+    const saved = await db.createUpload({
+      name: safeName,
+      type: type || 'application/octet-stream',
+      size: buffer.length,
+      data: buffer
+    });
 
     res.json({
-      url: `/uploads/${fileName}`,
-      name: name || safeName,
-      type: type || 'application/octet-stream',
-      size: buffer.length
+      url: `/uploads/${saved.id}`,
+      name: saved.name,
+      type: saved.type,
+      size: saved.size
     });
   } catch (err) {
     console.error('File upload error:', err);
     res.status(500).json({ error: 'File upload failed: ' + err.message });
+  }
+});
+
+// Serve uploaded files from MongoDB Atlas
+app.get('/uploads/:uploadId', async (req, res) => {
+  try {
+    const file = await db.getUploadById(req.params.uploadId);
+    if (!file) {
+      return res.status(404).json({ error: 'File not found' });
+    }
+    const rawBuf = Buffer.isBuffer(file.data) ? file.data : Buffer.from(file.data?.buffer || file.data);
+    res.setHeader('Content-Type', file.type || 'application/octet-stream');
+    res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(file.name || 'file')}"`);
+    res.setHeader('Cache-Control', 'public, max-age=31536000');
+    res.send(rawBuf);
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to retrieve file' });
   }
 });
 
@@ -1100,12 +1116,15 @@ if (fs.existsSync(CLIENT_DIST_DIR)) {
 }
 
 const startServer = async () => {
-  if (process.env.MONGODB_URI) {
+  try {
     await db.ready;
+    server.listen(PORT, '0.0.0.0', () => {
+      console.log(`🚀 SyncSpace Server running on http://localhost:${PORT}`);
+    });
+  } catch (err) {
+    console.error('❌ Failed to connect to MongoDB Atlas:', err.message);
+    process.exit(1);
   }
-  server.listen(PORT, '0.0.0.0', () => {
-    console.log(`🚀 SyncSpace Server running on http://localhost:${PORT}`);
-  });
 };
 
 startServer();

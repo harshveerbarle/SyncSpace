@@ -22,8 +22,8 @@ export default function NewChatModal({ onClose, onChatCreated }) {
   }, []);
 
   const filteredUsers = users.filter((u) =>
-    u.name.toLowerCase().includes(search.toLowerCase()) ||
-    u.username.toLowerCase().includes(search.toLowerCase())
+    (u.name || '').toLowerCase().includes(search.toLowerCase()) ||
+    (u.username || '').toLowerCase().includes(search.toLowerCase())
   );
 
   const handleStartDirectChat = async (targetUserId) => {
@@ -127,7 +127,11 @@ export default function NewChatModal({ onClose, onChatCreated }) {
                   No users found.
                 </div>
               ) : (
-                filteredUsers.map((u) => (
+                filteredUsers.map((u) => {
+                  const displayName = u.name || u.username || u.email || 'User';
+                  const avatarUrl =
+                    u.avatar || `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(displayName)}`;
+                  return (
                   <div
                     key={u.id}
                     onClick={() => handleStartDirectChat(u.id)}
@@ -146,17 +150,18 @@ export default function NewChatModal({ onClose, onChatCreated }) {
                     onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = '#1b1b26')}
                   >
                     <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                      <img src={u.avatar} alt={u.name} style={{ width: '36px', height: '36px', borderRadius: '50%' }} />
+                      <img src={avatarUrl} alt={displayName} style={{ width: '36px', height: '36px', borderRadius: '50%' }} />
                       <div>
-                        <div style={{ fontSize: '13.5px', fontWeight: 600, color: '#fff' }}>{u.name}</div>
-                        <div style={{ fontSize: '11px', color: '#9ca3af' }}>@{u.username}</div>
+                        <div style={{ fontSize: '13.5px', fontWeight: 600, color: '#fff' }}>{displayName}</div>
+                        <div style={{ fontSize: '11px', color: '#9ca3af' }}>@{u.username || 'user'}</div>
                       </div>
                     </div>
                     <button className="doc-share-btn" style={{ padding: '4px 12px', fontSize: '12px' }}>
                       Message
                     </button>
                   </div>
-                ))
+                  );
+                })
               )}
             </div>
           </div>
@@ -213,6 +218,9 @@ export default function NewChatModal({ onClose, onChatCreated }) {
               <div style={{ maxHeight: '150px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '4px' }}>
                 {users.map((u) => {
                   const isSelected = selectedUserIds.includes(u.id);
+                  const displayName = u.name || u.username || u.email || 'User';
+                  const avatarUrl =
+                    u.avatar || `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(displayName)}`;
                   return (
                     <div
                       key={u.id}
@@ -229,8 +237,8 @@ export default function NewChatModal({ onClose, onChatCreated }) {
                       }}
                     >
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <img src={u.avatar} alt={u.name} style={{ width: '26px', height: '26px', borderRadius: '50%' }} />
-                        <span style={{ fontSize: '13px', color: '#fff' }}>{u.name}</span>
+                        <img src={avatarUrl} alt={displayName} style={{ width: '26px', height: '26px', borderRadius: '50%' }} />
+                        <span style={{ fontSize: '13px', color: '#fff' }}>{displayName}</span>
                       </div>
                       {isSelected && <Check size={14} color="#7059ea" />}
                     </div>

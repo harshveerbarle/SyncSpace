@@ -49,7 +49,7 @@ export function parseMeetingRoomId(input) {
         return sanitizeRoomId(segments[segments.length - 1]);
       }
     }
-  } catch (e) {
+  } catch {
     // Continue to regex match
   }
 

@@ -11,7 +11,7 @@
 ### 1. 🔐 Real User Authentication & Accounts
 - **Sign Up**: Register with your Full Name, unique Username, Email, Password, and custom color avatar.
 - **Security**: Passwords securely hashed with `bcryptjs` and session tokens issued with `jsonwebtoken` (JWT).
-- **Persistent Database**: Stored in `server/data/syncspace.json` so accounts and messages survive server restarts.
+- **Persistent Database**: Powered by **MongoDB Atlas** via `mongoose` (`users`, `chats`, `messages`, `documents`, and `uploads` collections).
 
 ### 2. 💬 WhatsApp-Style Real Chat & Groups
 - **1-on-1 Direct Messaging**: Search any registered user by name or username and start an instant private conversation.
@@ -48,11 +48,25 @@
 
 ## 🚀 How to Run Locally
 
-### 1. Start Both Servers
-From the root directory:
+### 1. Configure Environment
+Copy `server/.env.example` to `server/.env` and set your `MONGODB_URI` and `JWT_SECRET`.
+
+### 2. Start Both Servers
+From the `SyncSpace/` root directory:
+```bash
+npm run install:all
+npm run dev
+```
 
 - **Frontend App**: [http://localhost:5173](http://localhost:5173)
 - **Backend API & WebSockets**: [http://localhost:3001](http://localhost:3001)
+
+### Production / Render Deployment
+```bash
+npm install && npm run build
+npm start
+```
+Configured via `render.yaml` for Render Web Service + MongoDB Atlas.
 
 ---
 

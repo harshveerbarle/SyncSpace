@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Search, Smile, Film, Sparkles, X } from 'lucide-react';
+import { Search, Smile, Film, X } from 'lucide-react';
 
 // Curated list of popular animated GIFs for reactions
 const POPULAR_GIFS = [

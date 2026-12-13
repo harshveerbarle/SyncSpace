@@ -436,8 +436,8 @@ export default function RealChatView({
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (file.size > 25 * 1024 * 1024) {
-      alert('File size exceeds 25MB limit');
+    if (file.size > 12 * 1024 * 1024) {
+      alert('File size exceeds 12MB limit');
       return;
     }
 

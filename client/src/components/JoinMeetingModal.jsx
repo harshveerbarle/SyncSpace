@@ -25,7 +25,7 @@ export default function JoinMeetingModal({ isOpen, onClose, onJoinMeeting }) {
       } else {
         setError('Clipboard access not permitted. Please paste manually into the input box.');
       }
-    } catch (e) {
+    } catch {
       setError('Could not access clipboard automatically. Please press Ctrl+V to paste.');
     }
   };
